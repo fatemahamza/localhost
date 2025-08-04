@@ -1,0 +1,27 @@
+[[server]]
+host = "127.0.0.1"
+port = 8080
+server_name = "localhost"
+root = "./www"
+client_max_body_size = 1048576 
+
+[[server]]
+host = "127.0.0.1" 
+port = 8081
+server_name = "test.local"
+root = "./www2"
+
+[[server.route]]
+path = "/"
+methods = ["GET", "POST"]
+root = "./www"
+index = "index.html"
+
+[[server.route]]
+path = "/upload"
+methods = ["POST"]
+root = "./uploads"
+
+[[server.route]]
+path = "/api"
+methods = ["GET", "POST", "DELETE"]
