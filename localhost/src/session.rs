@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 // Simple session data storage
 #[derive(Debug, Clone)]
 pub struct Session {
-    pub id: String,
+    // pub id: String,
     pub data: HashMap<String, String>,
     pub expires_at: u64,
 }
@@ -44,7 +44,7 @@ impl SessionManager {
             .as_secs();
         
         let session = Session {
-            id: session_id.clone(),
+            // id: session_id.clone(),
             data: HashMap::new(),
             expires_at: now + self.session_timeout,
         };

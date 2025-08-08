@@ -286,10 +286,10 @@ impl Config {
 }
 
 // Legacy function to maintain compatibility - now loads from config file
-pub fn load_config() -> Result<Vec<ServerConfig>, ConfigError> {
-    let config = Config::from_file("config.toml")?;
-    Ok(config.server)
-}
+// pub fn load_config() -> Result<Vec<ServerConfig>, ConfigError> {
+//     let config = Config::from_file("config.toml")?;
+//     Ok(config.server)
+// }
 
 // Function to load config with fallback to default
 pub fn load_config_with_fallback(config_path: &str) -> Vec<ServerConfig> {

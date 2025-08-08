@@ -33,7 +33,7 @@ fn handle_get(path: &str, config: &ServerConfig, request: &HttpRequest) -> Respo
     // Check if this path/method combination is allowed by routing rules
     if let Some(route) = config.find_matching_route(path, "GET") {
         let file_root = route.root.as_ref().unwrap_or(&config.root);
-        let mut file_path = path.trim_start_matches('/');
+        let mut file_path: &str = path.trim_start_matches('/');
         
         // Build full path for the requested resource
         let full_path = if file_path.is_empty() || file_path.ends_with('/') {
