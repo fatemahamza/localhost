@@ -8,6 +8,7 @@ mod server;
 mod handlers;
 mod chunked;
 mod connection;
+mod session;
 
 use config::{Config, load_config_with_fallback};
 use server::ServerInstance;
