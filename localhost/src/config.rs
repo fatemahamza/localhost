@@ -28,11 +28,17 @@ pub struct RouteConfig {
     pub root: Option<String>,
     #[serde(default)]
     pub index: Option<String>,
+    #[serde(default = "default_directory_listing")]
+    pub directory_listing: bool,
 }
 
 // Default values for optional fields
 fn default_client_max_body_size() -> usize {
     1_048_576 // 1MB default
+}
+
+fn default_directory_listing() -> bool {
+    false // Directory listing disabled by default for security
 }
 
 impl Default for RouteConfig {
@@ -42,6 +48,7 @@ impl Default for RouteConfig {
             methods: vec!["GET".to_string()],
             root: None,
             index: None,
+            directory_listing: false,
         }
     }
 }
@@ -231,18 +238,21 @@ impl Config {
                             methods: vec!["GET".to_string(), "POST".to_string(), "DELETE".to_string()],
                             root: Some("./www".to_string()),
                             index: Some("index.html".to_string()),
+                            directory_listing: true,
                         },
                         RouteConfig {
                             path: "/upload".to_string(),
                             methods: vec!["POST".to_string()],
                             root: Some("./uploads".to_string()),
                             index: None,
+                            directory_listing: true,
                         },
                         RouteConfig {
                             path: "/api".to_string(),
                             methods: vec!["GET".to_string(), "POST".to_string(), "DELETE".to_string()],
                             root: None,
                             index: None,
+                            directory_listing: false,
                         },
                     ],
                 },
@@ -258,6 +268,7 @@ impl Config {
                             methods: vec!["GET".to_string()],
                             root: Some("./www2".to_string()),
                             index: Some("index.html".to_string()),
+                            directory_listing: true,
                         },
                     ],
                 },
@@ -275,10 +286,10 @@ impl Config {
 }
 
 // Legacy function to maintain compatibility - now loads from config file
-pub fn load_config() -> Result<Vec<ServerConfig>, ConfigError> {
-    let config = Config::from_file("config.toml")?;
-    Ok(config.server)
-}
+// pub fn load_config() -> Result<Vec<ServerConfig>, ConfigError> {
+//     let config = Config::from_file("config.toml")?;
+//     Ok(config.server)
+// }
 
 // Function to load config with fallback to default
 pub fn load_config_with_fallback(config_path: &str) -> Vec<ServerConfig> {

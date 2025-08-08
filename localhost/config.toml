@@ -14,11 +14,13 @@ methods = [
 ]
 root = "./www"
 index = "index.html"
+directory_listing = true
 
 [[server.route]]
 path = "/upload"
 methods = ["POST"]
 root = "./uploads"
+directory_listing = true
 
 [[server.route]]
 path = "/api"
@@ -27,6 +29,7 @@ methods = [
     "POST",
     "DELETE",
 ]
+directory_listing = false
 
 [[server]]
 host = "127.0.0.1"
@@ -40,3 +43,4 @@ path = "/"
 methods = ["GET"]
 root = "./www2"
 index = "index.html"
+directory_listing = true
