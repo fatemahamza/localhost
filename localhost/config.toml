@@ -31,6 +31,11 @@ methods = [
 ]
 directory_listing = false
 
+[server.timeout]
+read_timeout_secs = 30
+write_timeout_secs = 30
+keepalive_timeout_secs = 60
+
 [[server]]
 host = "127.0.0.1"
 port = 8081
@@ -44,3 +49,13 @@ methods = ["GET"]
 root = "./www2"
 index = "index.html"
 directory_listing = true
+
+[server.timeout]
+read_timeout_secs = 30
+write_timeout_secs = 30
+keepalive_timeout_secs = 60
+
+[error_pages]
+template_path = "./pages/error.html"
+
+[error_pages.custom_pages]

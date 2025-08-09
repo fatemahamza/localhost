@@ -1,11 +1,16 @@
+use serde::de::value::Error;
 use serde::{Deserialize, Serialize};
-use std::fs;
+use toml::value::Time;
+use std::{default, fs};
 use std::path::Path;
 use std::io;
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     pub server: Vec<ServerConfig>,
+    #[serde(default)]
+    pub error_pages: ErrorPagesConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -18,6 +23,8 @@ pub struct ServerConfig {
     pub client_max_body_size: usize,
     #[serde(default)]
     pub route: Vec<RouteConfig>,
+    #[serde(default)]
+    pub timeout: TimeOutConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -32,6 +39,24 @@ pub struct RouteConfig {
     pub directory_listing: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ErrorPagesConfig {
+    #[serde(default = "default_error_template")]
+    pub template_path: String,
+    #[serde(default)]
+    pub custom_pages: HashMap<u16, String>, // status code to custom page mapping
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TimeOutConfig {
+    #[serde(default = "default_read_timeout")]
+    pub read_timeout_secs: u64, // in seconds
+    #[serde(default = "default_write_timeout")]
+    pub write_timeout_secs: u64, // in seconds
+    #[serde(default = "default_keepalive_timeout")]
+    pub keepalive_timeout_secs: u64, // in seconds
+}
+
 // Default values for optional fields
 fn default_client_max_body_size() -> usize {
     1_048_576 // 1MB default
@@ -39,6 +64,22 @@ fn default_client_max_body_size() -> usize {
 
 fn default_directory_listing() -> bool {
     false // Directory listing disabled by default for security
+}
+
+fn default_error_template() -> String {
+    "./pages/error.html".to_string() // Default error template
+}
+
+fn default_read_timeout() -> u64 {
+    30 // 30 seconds
+}
+
+fn default_write_timeout() -> u64 {
+    30 // 30 seconds
+}
+
+fn default_keepalive_timeout() -> u64 {
+    60 // 60 seconds
 }
 
 impl Default for RouteConfig {
@@ -49,6 +90,25 @@ impl Default for RouteConfig {
             root: None,
             index: None,
             directory_listing: false,
+        }
+    }
+}
+
+impl Default for ErrorPagesConfig {
+    fn default() -> Self {
+        Self {
+            template_path: default_error_template(),
+            custom_pages: HashMap::new(),
+        }
+    }
+}
+
+impl Default for TimeOutConfig {
+    fn default() -> Self {
+        Self {
+            read_timeout_secs: default_read_timeout(),
+            write_timeout_secs: default_write_timeout(),
+            keepalive_timeout_secs: default_keepalive_timeout(),
         }
     }
 }
@@ -90,6 +150,22 @@ impl ServerConfig {
         // Validate routes
         for route in &self.route {
             route.validate()?;
+        }
+
+        Ok(())
+    }
+}
+
+impl TimeOutConfig {
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        if self.read_timeout_secs == 0 {
+            return Err(ConfigError::InvalidTimeout("read_timeout_secs cannot be 0".to_string()));
+        }
+        if self.write_timeout_secs == 0 {
+            return Err(ConfigError::InvalidTimeout("write_timeout_secs cannot be 0".to_string()));
+        }
+        if self.keepalive_timeout_secs == 0 {
+            return Err(ConfigError::InvalidTimeout("keepalive_timeout_secs cannot be 0".to_string()));
         }
 
         Ok(())
@@ -177,6 +253,9 @@ pub enum ConfigError {
     
     #[error("Config file not found: {0}")]
     ConfigFileNotFound(String),
+
+    #[error("Invalid timeout configuration: {0}")]
+    InvalidTimeout(String),
 }
 
 impl Config {
@@ -232,6 +311,7 @@ impl Config {
                     server_name: "localhost".to_string(),
                     root: "./www".to_string(),
                     client_max_body_size: 1_048_576,
+                    timeout: TimeOutConfig::default(),
                     route: vec![
                         RouteConfig {
                             path: "/".to_string(),
@@ -262,6 +342,7 @@ impl Config {
                     server_name: "test.local".to_string(),
                     root: "./www2".to_string(),
                     client_max_body_size: 2_097_152,
+                    timeout: TimeOutConfig::default(),
                     route: vec![
                         RouteConfig {
                             path: "/".to_string(),
@@ -273,6 +354,7 @@ impl Config {
                     ],
                 },
             ],
+            error_pages: ErrorPagesConfig::default(),
         }
     }
 
@@ -285,28 +367,50 @@ impl Config {
     }
 }
 
-// Legacy function to maintain compatibility - now loads from config file
-// pub fn load_config() -> Result<Vec<ServerConfig>, ConfigError> {
-//     let config = Config::from_file("config.toml")?;
-//     Ok(config.server)
-// }
+impl ErrorPagesConfig {
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        // Check if template path exists
+        if !Path::new(&self.template_path).exists() {
+            // Don't error out if the template path doesn't exist - we'll create it
+            if self.template_path != default_error_template() {
+                return Err(ConfigError::IoError(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("Error template not found: {}", self.template_path)
+                )));
+            }
+        }
+
+        // Validate custom pages exist
+        for (code, path) in &self.custom_pages {
+            if !Path::new(path).exists() {
+                return Err(ConfigError::IoError(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("Custom error page for {} not found: {}", code, path)
+                )));
+            }
+        }
+        Ok(())
+    }
+}
 
 // Function to load config with fallback to default
-pub fn load_config_with_fallback(config_path: &str) -> Vec<ServerConfig> {
+pub fn load_config_with_fallback(config_path: &str) -> (Vec<ServerConfig>, ErrorPagesConfig) {
     match Config::from_file(config_path) {
         Ok(config) => {
             println!("✓ Loaded configuration from {}", config_path);
-            config.server
+            (config.server, config.error_pages)
         }
         Err(ConfigError::ConfigFileNotFound(_)) => {
             eprintln!("⚠ Config file '{}' not found, using default configuration", config_path);
             eprintln!("💡 Generate a config file with: cargo run -- --generate-config");
-            Config::default().server
+            let default_config = Config::default();
+            (default_config.server, default_config.error_pages)
         }
         Err(e) => {
             eprintln!("❌ Error loading config file '{}': {}", config_path, e);
             eprintln!("💡 Using default configuration as fallback");
-            Config::default().server
+            let default_config = Config::default();
+            (default_config.server, default_config.error_pages)
         }
     }
 }

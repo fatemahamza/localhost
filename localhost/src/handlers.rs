@@ -1,81 +1,104 @@
 use std::fs;
 use std::path::Path;
 use crate::config::{ServerConfig, RouteConfig};
-use crate::http::{HttpRequest, error_response};
-use crate::chunked::{ResponseType, ChunkedResponse, should_use_chunked_encoding};
+use crate::http::HttpRequest;
+    use crate::chunked::{ResponseType, ChunkedResponse, should_use_chunked_encoding};
 use crate::session::{get_session_manager, Cookie, get_session_id};
 use crate::directory::handle_directory_request;
-
+use crate::error_pages::ErrorPageManager;
 
 // Main entry point - route requests to appropriate handler based on HTTP method
-pub fn handle_request(request: &HttpRequest, server_config: &ServerConfig) -> ResponseType {
+pub fn handle_request(
+    request: &HttpRequest, 
+    server_config: &ServerConfig,
+    error_manager: &ErrorPageManager
+) -> ResponseType {
+    // First validate the request
+    if let Some(error) = validate_request(request, server_config) {
+        let (code, message) = error;
+        return ResponseType::ContentLength(error_manager.error_response(code, message, server_config));
+    }
+    
     match request.method.as_str() {
-        "GET" => handle_get(&request.path, server_config, request),
-        "POST" => handle_post(request, server_config),
-        "DELETE" => handle_delete(&request.path, server_config),
-        "PUT" => handle_put(request, server_config),
-        "HEAD" => handle_head(&request.path, server_config, request),
+        "GET" => handle_get(&request.path, server_config, request, error_manager),
+        "POST" => handle_post(request, server_config, error_manager),
+        "DELETE" => handle_delete(&request.path, server_config, error_manager),
+        "PUT" => handle_put(request, server_config, error_manager),
+        "HEAD" => handle_head(&request.path, server_config, request, error_manager),
         "OPTIONS" => handle_options(&request.path, server_config),
-        _ => ResponseType::ContentLength(error_response(405, "Method Not Allowed").into_bytes()),
+        _ => ResponseType::ContentLength(error_manager.error_response(405, "Method Not Allowed", server_config))
     }
 }
 
-// Handle GET requests - serve static files and directories
-fn handle_get(path: &str, config: &ServerConfig, request: &HttpRequest) -> ResponseType {
-    // Check if this path/method combination is allowed by routing rules
-    if let Some(route) = config.find_matching_route(path, "GET") {
-        let file_root = route.root.as_ref().unwrap_or(&config.root);
-        let file_path: &str = path.trim_start_matches('/');
-        
-        // Build full path for the requested resource
-        let full_path = if file_path.is_empty() || file_path.ends_with('/') {
-            // Directory request
-            format!("{}/{}", file_root, file_path.trim_end_matches('/'))
-        } else {
-            // File request
-            format!("{}/{}", file_root, file_path)
-        };
-        
-        // Security: prevent directory traversal attacks
-        if file_path.contains("..") {
-            return ResponseType::ContentLength(error_response(403, "Forbidden").into_bytes());
+fn validate_request(request: &HttpRequest, server_config: &ServerConfig) -> Option<(u16, &'static str)> {
+    // Check if the request method is malformed
+    if request.is_malformed() {
+        return Some((400, "Bad Request"));
+    }
+    
+    // Check Content-Length 
+    if let Some(content_length_str) = request.headers.get("content-length") {
+        if let Ok(content_length) = content_length_str.parse::<usize>() {
+            if content_length > server_config.client_max_body_size {
+                return Some((413, "Payload Too Large"));
+            }
         }
-        
-        // Check if we need to create a session for new visitors
-        let mut extra_headers = String::new();
-        if get_session_id(&request.cookies).is_none() {
-            let mut session_manager = get_session_manager().lock().unwrap();
-            let session_id = session_manager.create_session();
-            let cookie = Cookie::new("SESSID".to_string(), session_id);
-            extra_headers = format!("Set-Cookie: {}\r\n", cookie.to_header());
-        }
-        
-        // Check what type of resource this is
-        if Path::new(&full_path).is_dir() {
-            // This is a directory request
-            handle_directory_request(&full_path, route, config, &extra_headers, path)
-        } else {
-            // This is a file request
-            handle_file_request(&full_path, route, config, &extra_headers, request)
-        }
+    }
+    None
+}
+    
+fn handle_get(
+    path: &str, 
+    config: &ServerConfig, 
+    request: &HttpRequest,
+    error_manager: &ErrorPageManager
+) -> ResponseType {
+    let Some(route) = config.find_matching_route(path, "GET") else {
+        return ResponseType::ContentLength(error_manager.error_response(405, "Method Not Allowed", config));
+    };
+
+    let file_root = route.root.as_ref().unwrap_or(&config.root);
+    let file_path = path.trim_start_matches('/');
+    
+    // SECURITY CHECK FIRST - before any file operations
+    if file_path.contains("..") {
+        println!("🚫 Directory traversal attempt blocked: {}", path);
+        return ResponseType::ContentLength(error_manager.error_response(403, "Forbidden", config));
+    }
+    
+    let full_path = if file_path.is_empty() || file_path.ends_with('/') {
+        format!("{}/{}", file_root, file_path.trim_end_matches('/'))
     } else {
-        ResponseType::ContentLength(error_response(405, "Method Not Allowed").into_bytes())
+        format!("{}/{}", file_root, file_path)
+    };
+    
+    // Session handling
+    let mut extra_headers = String::new();
+    if get_session_id(&request.cookies).is_none() {
+        let mut session_manager = get_session_manager().lock().unwrap();
+        let session_id = session_manager.create_session();
+        let cookie = Cookie::new("SESSID".to_string(), session_id);
+        extra_headers = format!("Set-Cookie: {}\r\n", cookie.to_header());
+    }
+    
+    if Path::new(&full_path).is_dir() {
+        handle_directory_request(&full_path, route, config, &extra_headers, path, error_manager)
+    } else {
+        handle_file_request(&full_path, config, &extra_headers, request, error_manager)
     }
 }
 
-// Handle file requests
 fn handle_file_request(
     full_path: &str, 
-    _route: &RouteConfig, 
     config: &ServerConfig, 
     extra_headers: &str,
-    request: &HttpRequest
+    request: &HttpRequest,
+    error_manager: &ErrorPageManager
 ) -> ResponseType {
     match fs::read(full_path) {
         Ok(content) => {
             let content_type = get_content_type(full_path);
             
-            // Use chunked encoding for large files
             if should_use_chunked_encoding(request, Some(content.len())) {
                 let headers = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: {}\r\n{}Transfer-Encoding: chunked\r\nServer: {}\r\n\r\n",
@@ -94,212 +117,210 @@ fn handle_file_request(
             } else {
                 let response = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: {}\r\n{}Content-Length: {}\r\nServer: {}\r\n\r\n{}",
-                    content_type,
-                    extra_headers,
-                    content.len(),
-                    config.server_name,
+                    content_type, extra_headers, content.len(), config.server_name,
                     String::from_utf8_lossy(&content)
                 );
                 ResponseType::ContentLength(response.into_bytes())
             }
         }
-        Err(_) => ResponseType::ContentLength(error_response(404, "Not Found").into_bytes()),
+        Err(_) => ResponseType::ContentLength(error_manager.error_response(404, "Not Found", config))
     }
 }
 
-// Handle POST requests - file uploads and data processing
-fn handle_post(request: &HttpRequest, config: &ServerConfig) -> ResponseType {
-    if let Some(route) = config.find_matching_route(&request.path, "POST") {
-        // Check if upload size exceeds server limit
-        if request.body.len() > config.client_max_body_size {
-            return ResponseType::ContentLength(error_response(413, "Request Entity Too Large").into_bytes());
-        }
+fn handle_post(
+    request: &HttpRequest, 
+    config: &ServerConfig,
+    error_manager: &ErrorPageManager
+) -> ResponseType {
+    let Some(route) = config.find_matching_route(&request.path, "POST") else {
+        return ResponseType::ContentLength(error_manager.error_response(405, "Method Not Allowed", config));
+    };
 
-        match request.path.as_str() {
-            path if path.starts_with("/upload") => {
-                // Ensure upload directory exists
-                let upload_dir = route.root.as_ref().unwrap_or(&config.root);
-                if let Err(_) = fs::create_dir_all(upload_dir) {
-                    return ResponseType::ContentLength(error_response(500, "Cannot create upload directory").into_bytes());
+    // Check size again (redundant but safe)
+    if request.body.len() > config.client_max_body_size {
+        return ResponseType::ContentLength(error_manager.error_response(413, "Payload Too Large", config));
+    }
+
+    if request.path.starts_with("/upload") {
+        handle_upload(request, route, config, error_manager)
+    } else {
+        // Generic POST handler
+        let body = format!("POST received on {}: {} bytes", request.path, request.body.len());
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nServer: {}\r\n\r\n{}",
+            body.len(), config.server_name, body
+        );
+        ResponseType::ContentLength(response.into_bytes())
+    }
+}
+
+fn handle_upload(
+    request: &HttpRequest,
+    route: &RouteConfig,
+    config: &ServerConfig,
+    error_manager: &ErrorPageManager
+) -> ResponseType {
+    let upload_dir = route.root.as_ref().unwrap_or(&config.root);
+    
+    if fs::create_dir_all(upload_dir).is_err() {
+        return ResponseType::ContentLength(error_manager.error_response(500, "Internal Server Error", config));
+    }
+    
+    let filename = format!("{}/upload_{}.bin", upload_dir, 
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs());
+    
+    match fs::write(&filename, &request.body) {
+        Ok(_) => {
+            let mut session_info = String::new();
+            if let Some(session_id) = get_session_id(&request.cookies) {
+                let mut session_manager = get_session_manager().lock().unwrap();
+                if let Some(session) = session_manager.get_session(&session_id) {
+                    session.data.insert("last_upload".to_string(), filename.clone());
+                    let upload_count = session.data.get("upload_count")
+                        .and_then(|s| s.parse::<u32>().ok())
+                        .unwrap_or(0) + 1;
+                    session.data.insert("upload_count".to_string(), upload_count.to_string());
+                    session_info = format!(" (Upload #{} for this session)", upload_count);
                 }
-                
-                // Generate unique filename with timestamp
-                let filename = format!("{}/upload_{}.bin", upload_dir, 
-                    std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap()
-                        .as_secs());
-                
-                // Save uploaded data to file
-                match fs::write(&filename, &request.body) {
-                    Ok(_) => {
-                        // Track upload in session if available
-                        let mut session_info = String::new();
-                        if let Some(session_id) = get_session_id(&request.cookies) {
-                            let mut session_manager = get_session_manager().lock().unwrap();
-                            if let Some(session) = session_manager.get_session(&session_id) {
-                                // Store upload info in session
-                                session.data.insert("last_upload".to_string(), filename.clone());
-                                let upload_count = session.data.get("upload_count")
-                                    .and_then(|s| s.parse::<u32>().ok())
-                                    .unwrap_or(0) + 1;
-                                session.data.insert("upload_count".to_string(), upload_count.to_string());
-                                session_info = format!(" (Upload #{} for this session)", upload_count);
-                            }
-                        }
-                        
-                        let body = format!("File uploaded successfully: {}{}", filename, session_info);
-                        let response = format!(
-                            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nServer: {}\r\n\r\n{}",
-                            body.len(),
-                            config.server_name,
-                            body
-                        );
-                        ResponseType::ContentLength(response.into_bytes())
-                    }
-                    Err(_) => ResponseType::ContentLength(error_response(500, "Internal Server Error").into_bytes()),
-                }
             }
-            _ => {
-                // Generic POST handler for other endpoints
-                let body = format!("POST received on {}: {} bytes", request.path, request.body.len());
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nServer: {}\r\n\r\n{}",
-                    body.len(),
-                    config.server_name,
-                    body
-                );
-                ResponseType::ContentLength(response.into_bytes())
-            }
+            
+            let body = format!("File uploaded successfully: {}{}", filename, session_info);
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nServer: {}\r\n\r\n{}",
+                body.len(), config.server_name, body
+            );
+            ResponseType::ContentLength(response.into_bytes())
         }
-    } else {
-        ResponseType::ContentLength(error_response(405, "Method Not Allowed").into_bytes())
+        Err(_) => ResponseType::ContentLength(error_manager.error_response(500, "Internal Server Error", config))
     }
 }
 
-// Handle DELETE requests - remove files from filesystem
-fn handle_delete(path: &str, config: &ServerConfig) -> ResponseType {
-    if let Some(route) = config.find_matching_route(path, "DELETE") {
-        let file_root = route.root.as_ref().unwrap_or(&config.root);
-        let file_path = path.trim_start_matches('/');
-        let full_path = format!("{}/{}", file_root, file_path);
-        
-        // Security: prevent directory traversal attacks
-        if file_path.contains("..") {
-            return ResponseType::ContentLength(error_response(403, "Forbidden").into_bytes());
+fn handle_delete(
+    path: &str, 
+    config: &ServerConfig,
+    error_manager: &ErrorPageManager
+) -> ResponseType {
+    let Some(route) = config.find_matching_route(path, "DELETE") else {
+        return ResponseType::ContentLength(error_manager.error_response(405, "Method Not Allowed", config));
+    };
+
+    let file_root = route.root.as_ref().unwrap_or(&config.root);
+    let file_path = path.trim_start_matches('/');
+    
+    // SECURITY CHECK FIRST
+    if file_path.contains("..") {
+        println!("🚫 Directory traversal attempt blocked in DELETE: {}", path);
+        return ResponseType::ContentLength(error_manager.error_response(403, "Forbidden", config));
+    }
+    
+    let full_path = format!("{}/{}", file_root, file_path);
+    
+    match fs::remove_file(&full_path) {
+        Ok(_) => {
+            let body = format!("File deleted successfully: {}", file_path);
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nServer: {}\r\n\r\n{}",
+                body.len(), config.server_name, body
+            );
+            ResponseType::ContentLength(response.into_bytes())
         }
-        
-        // Try to delete the requested file
-        match fs::remove_file(&full_path) {
-            Ok(_) => {
-                let body = format!("File deleted successfully: {}", file_path);
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nServer: {}\r\n\r\n{}",
-                    body.len(),
-                    config.server_name,
-                    body
-                );
-                ResponseType::ContentLength(response.into_bytes())
-            }
-            Err(_) => ResponseType::ContentLength(error_response(404, "Not Found").into_bytes()),
-        }
-    } else {
-        ResponseType::ContentLength(error_response(405, "Method Not Allowed").into_bytes())
+        Err(_) => ResponseType::ContentLength(error_manager.error_response(404, "Not Found", config))
     }
 }
 
-// Handle PUT requests - update/create files
-fn handle_put(request: &HttpRequest, config: &ServerConfig) -> ResponseType {
-    if let Some(route) = config.find_matching_route(&request.path, "PUT") {
-        // Check if upload size exceeds server limit
-        if request.body.len() > config.client_max_body_size {
-            return ResponseType::ContentLength(error_response(413, "Request Entity Too Large").into_bytes());
-        }
+fn handle_put(
+    request: &HttpRequest, 
+    config: &ServerConfig,
+    error_manager: &ErrorPageManager
+) -> ResponseType {
+    let Some(route) = config.find_matching_route(&request.path, "PUT") else {
+        return ResponseType::ContentLength(error_manager.error_response(405, "Method Not Allowed", config));
+    };
 
-        let file_root = route.root.as_ref().unwrap_or(&config.root);
-        let file_path = request.path.trim_start_matches('/');
-        let full_path = format!("{}/{}", file_root, file_path);
-        
-        // Security: prevent directory traversal attacks
-        if file_path.contains("..") {
-            return ResponseType::ContentLength(error_response(403, "Forbidden").into_bytes());
+    if request.body.len() > config.client_max_body_size {
+        return ResponseType::ContentLength(error_manager.error_response(413, "Payload Too Large", config));
+    }
+
+    let file_root = route.root.as_ref().unwrap_or(&config.root);
+    let file_path = request.path.trim_start_matches('/');
+    
+    // SECURITY CHECK FIRST
+    if file_path.contains("..") {
+        println!("🚫 Directory traversal attempt blocked in PUT: {}", request.path);
+        return ResponseType::ContentLength(error_manager.error_response(403, "Forbidden", config));
+    }
+    
+    let full_path = format!("{}/{}", file_root, file_path);
+    
+    if let Some(parent) = Path::new(&full_path).parent() {
+        if fs::create_dir_all(parent).is_err() {
+            return ResponseType::ContentLength(error_manager.error_response(500, "Internal Server Error", config));
         }
-        
-        // Ensure directory exists
-        if let Some(parent) = Path::new(&full_path).parent() {
-            if let Err(_) = fs::create_dir_all(parent) {
-                return ResponseType::ContentLength(error_response(500, "Cannot create directory").into_bytes());
-            }
+    }
+    
+    match fs::write(&full_path, &request.body) {
+        Ok(_) => {
+            let body = format!("File updated successfully: {}", file_path);
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nServer: {}\r\n\r\n{}",
+                body.len(), config.server_name, body
+            );
+            ResponseType::ContentLength(response.into_bytes())
         }
-        
-        // Write file
-        match fs::write(&full_path, &request.body) {
-            Ok(_) => {
-                let body = format!("File updated successfully: {}", file_path);
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nServer: {}\r\n\r\n{}",
-                    body.len(),
-                    config.server_name,
-                    body
-                );
-                ResponseType::ContentLength(response.into_bytes())
-            }
-            Err(_) => ResponseType::ContentLength(error_response(500, "Internal Server Error").into_bytes()),
-        }
-    } else {
-        ResponseType::ContentLength(error_response(405, "Method Not Allowed").into_bytes())
+        Err(_) => ResponseType::ContentLength(error_manager.error_response(500, "Internal Server Error", config))
     }
 }
 
-// Handle HEAD requests - like GET but only return headers
-fn handle_head(path: &str, config: &ServerConfig, _request: &HttpRequest) -> ResponseType {
-    if let Some(route) = config.find_matching_route(path, "HEAD") {
-        let file_root = route.root.as_ref().unwrap_or(&config.root);
-        let mut file_path = path.trim_start_matches('/');
-        
-        // Handle directory requests - serve index file
-        if file_path.is_empty() || file_path.ends_with('/') {
-            file_path = route.index.as_ref().map(|s| s.as_str()).unwrap_or("index.html");
+fn handle_head(
+    path: &str, 
+    config: &ServerConfig, 
+    _request: &HttpRequest,
+    error_manager: &ErrorPageManager
+) -> ResponseType {
+    let Some(route) = config.find_matching_route(path, "HEAD") else {
+        return ResponseType::ContentLength(error_manager.error_response(405, "Method Not Allowed", config));
+    };
+
+    let file_root = route.root.as_ref().unwrap_or(&config.root);
+    let mut file_path = path.trim_start_matches('/');
+    
+    if file_path.is_empty() || file_path.ends_with('/') {
+        file_path = route.index.as_ref().map(|s| s.as_str()).unwrap_or("index.html");
+    }
+    
+    // SECURITY CHECK FIRST
+    if file_path.contains("..") {
+        println!("🚫 Directory traversal attempt blocked in HEAD: {}", path);
+        return ResponseType::ContentLength(error_manager.error_response(403, "Forbidden", config));
+    }
+    
+    let full_path = format!("{}/{}", file_root, file_path);
+    
+    match fs::metadata(&full_path) {
+        Ok(metadata) => {
+            let content_type = get_content_type(&full_path);
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nServer: {}\r\n\r\n",
+                content_type, metadata.len(), config.server_name
+            );
+            ResponseType::ContentLength(response.into_bytes())
         }
-        
-        let full_path = format!("{}/{}", file_root, file_path);
-        
-        // Security: prevent directory traversal attacks
-        if file_path.contains("..") {
-            return ResponseType::ContentLength(error_response(403, "Forbidden").into_bytes());
-        }
-        
-        // Check if file exists and get its size
-        match fs::metadata(&full_path) {
-            Ok(metadata) => {
-                let content_type = get_content_type(&full_path);
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nServer: {}\r\n\r\n",
-                    content_type,
-                    metadata.len(),
-                    config.server_name
-                );
-                ResponseType::ContentLength(response.into_bytes())
-            }
-            Err(_) => ResponseType::ContentLength(error_response(404, "Not Found").into_bytes()),
-        }
-    } else {
-        ResponseType::ContentLength(error_response(405, "Method Not Allowed").into_bytes())
+        Err(_) => ResponseType::ContentLength(error_manager.error_response(404, "Not Found", config))
     }
 }
 
-// Handle OPTIONS requests - return allowed methods
 fn handle_options(path: &str, config: &ServerConfig) -> ResponseType {
     if let Some(route) = config.find_matching_route(path, "OPTIONS") {
         let allowed_methods = route.methods.join(", ");
         let response = format!(
             "HTTP/1.1 200 OK\r\nAllow: {}\r\nContent-Length: 0\r\nServer: {}\r\n\r\n",
-            allowed_methods,
-            config.server_name
+            allowed_methods, config.server_name
         );
         ResponseType::ContentLength(response.into_bytes())
     } else {
-        // Even if route doesn't explicitly allow OPTIONS, we can still return basic info
         let response = format!(
             "HTTP/1.1 200 OK\r\nAllow: GET, POST, DELETE, PUT, HEAD, OPTIONS\r\nContent-Length: 0\r\nServer: {}\r\n\r\n",
             config.server_name
@@ -308,7 +329,6 @@ fn handle_options(path: &str, config: &ServerConfig) -> ResponseType {
     }
 }
 
-// Determine MIME type based on file extension for proper Content-Type headers
 fn get_content_type(path: &str) -> &'static str {
     match Path::new(path).extension().and_then(|s| s.to_str()) {
         Some("html") => "text/html",
@@ -330,6 +350,6 @@ fn get_content_type(path: &str) -> &'static str {
         Some("wav") => "audio/wav",
         Some("txt") => "text/plain",
         Some("md") => "text/markdown",
-        _ => "application/octet-stream", // Default for binary/unknown file types
+        _ => "application/octet-stream",
     }
 }

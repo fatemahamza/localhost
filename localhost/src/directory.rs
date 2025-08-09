@@ -1,11 +1,10 @@
-// src/directory.rs - Directory listing functionality
+// src/directory.rs - Updated to use error manager
 use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
 use crate::config::{ServerConfig, RouteConfig};
 use crate::chunked::ResponseType;
-use crate::http::error_response;
+use crate::error_pages::ErrorPageManager;
 
-// Directory entry for sorting and display
 #[derive(Debug)]
 struct DirectoryEntry {
     name: String,
@@ -14,15 +13,15 @@ struct DirectoryEntry {
     modified: SystemTime,
 }
 
-// Main function to handle directory requests
 pub fn handle_directory_request(
     full_path: &str, 
     route: &RouteConfig, 
     config: &ServerConfig, 
     extra_headers: &str,
-    original_path: &str
+    original_path: &str,
+    error_manager: &ErrorPageManager
 ) -> ResponseType {
-    // First, try to serve index file if it exists
+    // Try to serve index file first
     if let Some(index) = &route.index {
         let index_path = format!("{}/{}", full_path, index);
         if std::path::Path::new(&index_path).exists() {
@@ -31,10 +30,7 @@ pub fn handle_directory_request(
                     let content_type = get_content_type(&index_path);
                     let response = format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: {}\r\n{}Content-Length: {}\r\nServer: {}\r\n\r\n{}",
-                        content_type,
-                        extra_headers,
-                        content.len(),
-                        config.server_name,
+                        content_type, extra_headers, content.len(), config.server_name,
                         String::from_utf8_lossy(&content)
                     );
                     return ResponseType::ContentLength(response.into_bytes());
@@ -46,55 +42,43 @@ pub fn handle_directory_request(
         }
     }
     
-    // No index file found, check if directory listing is enabled
-    if route.directory_listing {
-        // Generate directory listing
-        println!("📁 Generating directory listing for: {}", full_path);
-        generate_directory_listing(full_path, config, extra_headers, original_path)
-    } else {
-        // Directory listing disabled
+    // Check if directory listing is enabled
+    if !route.directory_listing {
         println!("🚫 Directory listing disabled for: {}", original_path);
-        ResponseType::ContentLength(error_response(403, "Forbidden").into_bytes())
+        return ResponseType::ContentLength(error_manager.error_response(403, "Forbidden", config));
     }
+
+    // Generate directory listing
+    println!("📁 Generating directory listing for: {}", full_path);
+    generate_directory_listing(full_path, config, extra_headers, original_path, error_manager)
 }
 
-// Generate HTML directory listing with real file information
 fn generate_directory_listing(
     full_path: &str, 
     config: &ServerConfig, 
     extra_headers: &str,
-    original_path: &str
+    original_path: &str,
+    error_manager: &ErrorPageManager
 ) -> ResponseType {
-    println!("📁 Generating directory listing for: {}", full_path);
-    
-    // Read directory contents
     let entries = match read_directory_contents(full_path) {
         Ok(entries) => entries,
         Err(e) => {
             eprintln!("❌ Error reading directory {}: {}", full_path, e);
-            return ResponseType::ContentLength(error_response(500, "Internal Server Error").into_bytes());
+            return ResponseType::ContentLength(error_manager.error_response(500, "Internal Server Error", config));
         }
     };
     
-    // Generate HTML
     let html = generate_directory_html(original_path, &entries);
-    
     let response = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n{}Content-Length: {}\r\nServer: {}\r\n\r\n{}",
-        extra_headers,
-        html.len(),
-        config.server_name,
-        html
+        extra_headers, html.len(), config.server_name, html
     );
     
     ResponseType::ContentLength(response.into_bytes())
 }
 
-// Read directory contents and get file metadata
 fn read_directory_contents(path: &str) -> std::io::Result<Vec<DirectoryEntry>> {
     let mut entries = Vec::new();
-    
-    // Read directory
     let dir = fs::read_dir(path)?;
     
     for entry in dir {
@@ -102,7 +86,7 @@ fn read_directory_contents(path: &str) -> std::io::Result<Vec<DirectoryEntry>> {
         let metadata = entry.metadata()?;
         let name = entry.file_name().to_string_lossy().to_string();
         
-        // Skip hidden files (starting with .)
+        // Skip hidden files
         if name.starts_with('.') {
             continue;
         }
@@ -115,19 +99,18 @@ fn read_directory_contents(path: &str) -> std::io::Result<Vec<DirectoryEntry>> {
         });
     }
     
-    // Sort entries: directories first, then files, both alphabetically
+    // Sort: directories first, then alphabetically
     entries.sort_by(|a, b| {
         match (a.is_directory, b.is_directory) {
-            (true, false) => std::cmp::Ordering::Less,   // Directories first
-            (false, true) => std::cmp::Ordering::Greater, // Files after directories
-            _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()), // Alphabetical within same type
+            (true, false) => std::cmp::Ordering::Less,
+            (false, true) => std::cmp::Ordering::Greater,
+            _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
         }
     });
     
     Ok(entries)
 }
 
-// Generate HTML page for directory listing
 fn generate_directory_html(path: &str, entries: &[DirectoryEntry]) -> String {
     let title = format!("Index of {}", path);
     
@@ -138,19 +121,26 @@ fn generate_directory_html(path: &str, entries: &[DirectoryEntry]) -> String {
     <title>{}</title>
     <style>
         body {{
-            font-family: Arial, sans-serif;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
             margin: 20px;
-            background-color: #f5f5f5;
+            background: linear-gradient(135deg, #0E0C0A 0%, #1a1612 100%);
+            color: #e8e8e8;
+            min-height: 100vh;
         }}
         .container {{
-            background-color: white;
-            padding: 20px;
-            border-radius: 8px;
-            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+            background: linear-gradient(145deg, rgba(224, 33, 138, 0.1), rgba(224, 33, 138, 0.05));
+            padding: 30px;
+            border-radius: 20px;
+            backdrop-filter: blur(15px);
+            border: 1px solid rgba(224, 33, 138, 0.3);
+            box-shadow: 0 8px 32px rgba(224, 33, 138, 0.15);
         }}
         h1 {{
-            color: #333;
-            border-bottom: 2px solid #007acc;
+            background: linear-gradient(135deg, #e0218a, #ff4081);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            background-clip: text;
+            border-bottom: 2px solid rgba(224, 33, 138, 0.3);
             padding-bottom: 10px;
         }}
         table {{
@@ -160,29 +150,28 @@ fn generate_directory_html(path: &str, entries: &[DirectoryEntry]) -> String {
         }}
         th, td {{
             text-align: left;
-            padding: 8px 12px;
-            border-bottom: 1px solid #ddd;
+            padding: 12px;
+            border-bottom: 1px solid rgba(224, 33, 138, 0.2);
         }}
         th {{
-            background-color: #007acc;
-            color: white;
+            background: rgba(224, 33, 138, 0.2);
+            color: #ffffff;
             font-weight: bold;
         }}
         tr:hover {{
-            background-color: #f0f8ff;
+            background-color: rgba(224, 33, 138, 0.1);
         }}
         a {{
             text-decoration: none;
-            color: #007acc;
+            color: #e0218a;
+            transition: color 0.3s ease;
         }}
         a:hover {{
+            color: #ff4081;
             text-decoration: underline;
         }}
         .directory {{
             font-weight: bold;
-        }}
-        .file-icon {{
-            margin-right: 8px;
         }}
         .size {{
             text-align: right;
@@ -190,8 +179,8 @@ fn generate_directory_html(path: &str, entries: &[DirectoryEntry]) -> String {
         .footer {{
             margin-top: 30px;
             padding-top: 20px;
-            border-top: 1px solid #ddd;
-            color: #666;
+            border-top: 1px solid rgba(224, 33, 138, 0.3);
+            color: #b8b8b8;
             font-size: 0.9em;
         }}
     </style>
@@ -209,7 +198,7 @@ fn generate_directory_html(path: &str, entries: &[DirectoryEntry]) -> String {
             </thead>
             <tbody>"#, title, title);
     
-    // Add parent directory link (unless we're at root)
+    // Add parent directory link
     if path != "/" {
         html.push_str(r#"
                 <tr>
@@ -243,7 +232,6 @@ fn generate_directory_html(path: &str, entries: &[DirectoryEntry]) -> String {
                 </tr>"#, href, class, icon, entry.name, size, modified));
     }
     
-    // Close HTML
     html.push_str(&format!(r#"
             </tbody>
         </table>
@@ -258,7 +246,6 @@ fn generate_directory_html(path: &str, entries: &[DirectoryEntry]) -> String {
     html
 }
 
-// Format file size in human-readable format
 fn format_file_size(size: u64) -> String {
     const UNITS: &[&str] = &["B", "KB", "MB", "GB", "TB"];
     let mut size = size as f64;
@@ -276,7 +263,6 @@ fn format_file_size(size: u64) -> String {
     }
 }
 
-// Format timestamp in human-readable format
 fn format_timestamp(time: SystemTime) -> String {
     match time.duration_since(UNIX_EPOCH) {
         Ok(duration) => {
@@ -299,7 +285,6 @@ fn format_timestamp(time: SystemTime) -> String {
     }
 }
 
-// Helper function for MIME type detection (duplicate from handlers, but needed here)
 fn get_content_type(path: &str) -> &'static str {
     match std::path::Path::new(path).extension().and_then(|s| s.to_str()) {
         Some("html") => "text/html",

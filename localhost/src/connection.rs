@@ -2,10 +2,13 @@ use mio::{Interest, Poll, Token};
 use mio::net::TcpStream;
 use std::collections::HashMap;
 use std::io::{Read, Write, Result, ErrorKind};
+use std::time::{Duration, Instant};
 use crate::server::ServerInstance;
 use crate::http::HttpRequest;
 use crate::handlers::handle_request;
 use crate::chunked::ResponseType;
+use crate::config::TimeOutConfig;
+use crate::error_pages::ErrorPageManager;
 
 // Represents an active client connection with its state and data
 #[derive(Debug)]
@@ -17,6 +20,8 @@ pub struct Connection {
     pub response: Option<ResponseType>,
     pub bytes_written: usize,
     pub state: ConnectionState,
+    pub last_activity: Instant,
+    pub timeout_config: TimeOutConfig,
 }
 
 // State machine for connection lifecycle
@@ -24,11 +29,12 @@ pub struct Connection {
 pub enum ConnectionState {
     Reading,
     Writing,
+    KeepingAlive,
 }
 
 impl Connection {
     // Create a new connection for a client
-    pub fn new(stream: TcpStream, server_token: Token, token: Token) -> Result<Self> {
+    pub fn new(stream: TcpStream, server_token: Token, token: Token, timeout_config: TimeOutConfig) -> Result<Self> {
         Ok(Connection {
             stream,
             server_token,
@@ -37,6 +43,8 @@ impl Connection {
             response: None,
             bytes_written: 0,
             state: ConnectionState::Reading, // Start by reading request
+            last_activity: Instant::now(),
+            timeout_config,
         })
     }
     
@@ -44,17 +52,37 @@ impl Connection {
     pub fn register(&mut self, poll: &mut Poll) -> Result<()> {
         poll.registry().register(&mut self.stream, self.token, Interest::READABLE)
     }
+
+    // Check if the connection has timed out
+    pub fn is_timed_out(&self) -> bool {
+        let elasped = self.last_activity.elapsed();
+        let timeout_secs = match self.state {
+            ConnectionState::Reading => self.timeout_config.read_timeout_secs,
+            ConnectionState::Writing => self.timeout_config.write_timeout_secs,
+            ConnectionState::KeepingAlive => self.timeout_config.keepalive_timeout_secs,
+        };
+        elasped > Duration::from_secs(timeout_secs)
+    }
+
+    // Update last activity timestamp
+    pub fn update_activity(&mut self) {
+        self.last_activity = Instant::now();
+    }
     
     // Handle network events on this connection (data ready to read/write)
     pub fn handle_event(
         &mut self, 
         poll: &mut Poll, 
         servers: &HashMap<Token, ServerInstance>,
-        event: &mio::event::Event
+        event: &mio::event::Event,
+        error_manager: &ErrorPageManager
     ) -> Result<bool> {
+        self.update_activity();
+
         match self.state {
-            ConnectionState::Reading => self.handle_read(poll, servers, event),
+            ConnectionState::Reading => self.handle_read(poll, servers, event, error_manager),
             ConnectionState::Writing => self.handle_write(event),
+            ConnectionState::KeepingAlive => self.handle_keepalive(poll, event, servers, error_manager),
         }
     }
     
@@ -63,36 +91,44 @@ impl Connection {
         &mut self, 
         poll: &mut Poll, 
         servers: &HashMap<Token, ServerInstance>,
-        event: &mio::event::Event
+        event: &mio::event::Event,
+        error_manager: &ErrorPageManager
     ) -> Result<bool> {
         if !event.is_readable() {
-            return Ok(false); // Not ready to read yet
+            return Ok(false);
         }
         
         let mut buffer = [0; 4096]; // 4KB read buffer
         match self.stream.read(&mut buffer) {
             Ok(0) => Ok(true), // Client closed connection
             Ok(n) => {
-                // Add received data to our request buffer
                 self.request_buffer.extend_from_slice(&buffer[..n]);
+
+                // Check for oversized request
+                if self.request_buffer.len() > 16 * 1024 * 1024 { // 16MB limit
+                    // Send 413 Request Entity Too Large
+                    let server = servers.get(&self.server_token).unwrap();
+                    self.response = Some(ResponseType::ContentLength(
+                        error_manager.error_response(413, "Payload Too Large", &server.config)
+                    ));
+                    self.state = ConnectionState::Writing;
+                    poll.registry().reregister( &mut self.stream, self.token,Interest::WRITABLE)?;
+                    return Ok(false); // Keep connection open for response
+                }
                 
                 // Try to parse complete HTTP request
                 if let Some(request) = HttpRequest::parse(&self.request_buffer) {
                     if request.body_complete {
                         // We have a complete request - generate response
                         let server = servers.get(&self.server_token).unwrap();
-                        let response = handle_request(&request, &server.config);
+                        let response = handle_request(&request, &server.config, error_manager);
                         
                         self.response = Some(response);
                         self.bytes_written = 0;
                         self.state = ConnectionState::Writing;
                         
                         // Switch to monitoring for write-ready events
-                        poll.registry().reregister(
-                            &mut self.stream,
-                            self.token,
-                            Interest::WRITABLE,
-                        )?;
+                        poll.registry().reregister(&mut self.stream, self.token, Interest::WRITABLE)?;
                     }
                     // If body not complete, continue reading in next event loop
                 }
@@ -140,5 +176,73 @@ impl Connection {
             }
             None => Ok(true), // No response ready - close connection
         }
+    }
+
+    // Handle keep-alive state (waiting for next request)
+    fn handle_keepalive(&mut self, poll: &mut Poll, event: &mio::event::Event, servers: &HashMap<Token, ServerInstance>, error_manager: &ErrorPageManager) -> Result<bool> {
+        if event.is_readable() {
+            // New request coming in, switch back to reading mode
+            self.request_buffer.clear();
+            self.response = None;
+            self.bytes_written = 0;
+            self.state = ConnectionState::Reading;
+            
+            // Reregister for read events
+            poll.registry().reregister(&mut self.stream, self.token, Interest::READABLE)?;
+            
+            // Process the new request
+            self.handle_read(poll, servers, event, error_manager)
+        } else {
+            Ok(false) // Continue waiting
+        }
+    }
+}
+
+// Connection pool for managing multiple connections and their timeouts
+pub struct ConnectionPool {
+    connections: HashMap<Token, Connection>,
+    last_timeout_check: Instant,
+}
+
+impl ConnectionPool {
+    pub fn new() -> Self {
+        Self {
+            connections: HashMap::new(),
+            last_timeout_check: Instant::now(),
+        }
+    }
+    
+    pub fn add_connection(&mut self, token: Token, connection: Connection) {
+        self.connections.insert(token, connection);
+    }
+    
+    pub fn remove_connection(&mut self, token: &Token) -> Option<Connection> {
+        self.connections.remove(token)
+    }
+    
+    pub fn get_connection(&mut self, token: &Token) -> Option<&mut Connection> {
+        self.connections.get_mut(token)
+    }
+    
+    pub fn check_timeouts(&mut self, error_manager: &ErrorPageManager) -> Vec<Token> {
+        let now = Instant::now();
+        if now.duration_since(self.last_timeout_check) < Duration::from_secs(5) { // runs every 5 seconds
+            return Vec::new();
+        }
+        
+        self.last_timeout_check = now;
+        let mut timed_out = Vec::new();
+        
+        for (token, connection) in &mut self.connections {
+            if connection.is_timed_out() {
+                println!("⏰ Connection {:?} timed out in state ({:?})", token, connection.state);
+                timed_out.push(*token);
+            }
+        }
+        timed_out
+    }
+    
+    pub fn len(&self) -> usize {
+        self.connections.len()
     }
 }
