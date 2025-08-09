@@ -1,4 +1,4 @@
-// src/error_pages.rs
+// src/error_pages.rs - Fixed to show correct error codes
 
 use std::fs;
 use std::collections::HashMap;
@@ -49,7 +49,7 @@ impl ErrorPageManager {
             .replace("{{SERVER_NAME}}", &server_config.server_name)
             .replace("{{TIMESTAMP}}", &timestamp)
             // Fix the title as well
-            .replace("Error 404", &format!("Error {}", code))
+            .replace("Error", &format!("Error {}", code))
     }
 
     pub fn error_response(
