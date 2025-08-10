@@ -309,14 +309,14 @@ impl Config {
                     host: "127.0.0.1".to_string(),
                     port: 8080,
                     server_name: "localhost".to_string(),
-                    root: "./www".to_string(),
+                    root: "./pages".to_string(),
                     client_max_body_size: 1_048_576,
                     timeout: TimeOutConfig::default(),
                     route: vec![
                         RouteConfig {
                             path: "/".to_string(),
                             methods: vec!["GET".to_string(), "POST".to_string(), "DELETE".to_string()],
-                            root: Some("./www".to_string()),
+                            root: Some("./pages".to_string()),
                             index: Some("index.html".to_string()),
                             directory_listing: true,
                         },
@@ -340,14 +340,14 @@ impl Config {
                     host: "127.0.0.1".to_string(),
                     port: 8081,
                     server_name: "test.local".to_string(),
-                    root: "./www2".to_string(),
+                    root: "./pages".to_string(),
                     client_max_body_size: 2_097_152,
                     timeout: TimeOutConfig::default(),
                     route: vec![
                         RouteConfig {
                             path: "/".to_string(),
                             methods: vec!["GET".to_string()],
-                            root: Some("./www2".to_string()),
+                            root: Some("./pages".to_string()),
                             index: Some("index.html".to_string()),
                             directory_listing: true,
                         },

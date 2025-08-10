@@ -207,32 +207,36 @@ fn generate_default_config() -> std::io::Result<()> {
             println!("✅ Generated default config file: config.toml");
             println!("💡 You can now edit this file to customize your server configuration.");
             
-            // Also create directories and example error page
-            if let Err(e) = std::fs::create_dir_all("./www") {
-                eprintln!("⚠ Failed to create www directory: {}", e);
-            }
-            
+            // Create essential directories
             if let Err(e) = std::fs::create_dir_all("./pages") {
                 eprintln!("⚠ Failed to create pages directory: {}", e);
+            } else {
+                println!("✅ Created pages directory");
             }
             
-            // Copy error.html to pages/ if it doesn't exist
-            if !std::path::Path::new("./pages/error.html").exists() {
+            if let Err(e) = std::fs::create_dir_all("./uploads") {
+                eprintln!("⚠ Failed to create uploads directory: {}", e);
+            } else {
+                println!("✅ Created uploads directory");
+            }
+            
+            // Only create error.html if it doesn't exist
+            if !std::path::Path::new("pages/error.html").exists() {
                 let error_manager = ErrorPageManager::new(&config::ErrorPagesConfig::default()).unwrap();
                 let sample_config = config::ServerConfig {
                     host: "localhost".to_string(),
                     port: 8080,
                     server_name: "localhost".to_string(),
-                    root: "./www".to_string(),
+                    root: "./pages".to_string(),
                     client_max_body_size: 1024,
                     timeout: config::TimeOutConfig::default(),
                     route: vec![],
                 };
                 let sample_page = error_manager.generate_error_page(404, "Not Found", &sample_config);
-                if let Err(e) = std::fs::write("./pages/error.html", sample_page) {
+                if let Err(e) = std::fs::write("pages/error.html", sample_page) {
                     eprintln!("⚠ Failed to create sample error page: {}", e);
                 } else {
-                    println!("✅ Created sample error page: ./pages/error.html");
+                    println!("✅ Created sample error page: pages/error.html");
                 }
             }
         }

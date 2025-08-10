@@ -1,5 +1,3 @@
-// src/error_pages.rs - Fixed to show correct error codes
-
 use std::fs;
 use std::collections::HashMap;
 use crate::config::{ErrorPagesConfig, ServerConfig};
@@ -39,17 +37,19 @@ impl ErrorPageManager {
     ) -> String {
         let content = self.custom_pages.get(&code).unwrap_or(&self.template);
         
+        // 🔧 FIX: Use the actual passed parameters, not hardcoded values
         let description = self.get_error_description(code);
-        let timestamp = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S UTC").to_string();
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
 
         content
-            .replace("{{ERROR_CODE}}", &code.to_string())
-            .replace("{{ERROR_MESSAGE}}", message)
+            .replace("{{ERROR_CODE}}", &code.to_string())  // ✅ Use actual code
+            .replace("{{ERROR_MESSAGE}}", message)         // ✅ Use actual message
             .replace("{{ERROR_DESCRIPTION}}", &description)
             .replace("{{SERVER_NAME}}", &server_config.server_name)
-            .replace("{{TIMESTAMP}}", &timestamp)
-            // Fix the title as well
-            .replace("Error", &format!("Error {}", code))
+            .replace("{{TIMESTAMP}}", &format!("{}", timestamp))
     }
 
     pub fn error_response(
@@ -58,6 +58,9 @@ impl ErrorPageManager {
         message: &str,
         server_config: &ServerConfig
     ) -> Vec<u8> {
+        // 🔧 FIX: Debug print to see what we're actually generating
+        println!("🐛 Generating error response: {} {}", code, message);
+        
         let error_page = self.generate_error_page(code, message, server_config);
         let response = format!(
             "HTTP/1.1 {} {}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -71,7 +74,7 @@ impl ErrorPageManager {
             400 => "The request could not be understood due to invalid syntax.",
             403 => "You don't have permission to access this resource.",
             404 => "The requested page could not be found on this server.",
-            405 => "The request method is not allowed for this resource.",
+            405 => "The request method is not allowed for this resource.",  // ✅ Add this
             408 => "The server timed out waiting for the request.",
             413 => "The request is too large for the server to process.",
             500 => "The server encountered an internal error.",
@@ -85,8 +88,7 @@ impl ErrorPageManager {
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <link rel="stylesheet" href="/style.css">
-    <title>Error {{ERROR_CODE}}</title>
+    <title>{{ERROR_CODE}}</title>
     <style>
         body {
             font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;

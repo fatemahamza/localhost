@@ -2,7 +2,7 @@
 host = "127.0.0.1"
 port = 8080
 server_name = "localhost"
-root = "./www"
+root = "./pages"
 client_max_body_size = 1048576
 
 [[server.route]]
@@ -12,7 +12,7 @@ methods = [
     "POST",
     "DELETE",
 ]
-root = "./www"
+root = "./pages"
 index = "index.html"
 directory_listing = true
 
@@ -40,13 +40,13 @@ keepalive_timeout_secs = 60
 host = "127.0.0.1"
 port = 8081
 server_name = "test.local"
-root = "./www2"
+root = "./pages"
 client_max_body_size = 2097152
 
 [[server.route]]
 path = "/"
 methods = ["GET"]
-root = "./www2"
+root = "./pages"
 index = "index.html"
 directory_listing = true
 
