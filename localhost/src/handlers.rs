@@ -2,7 +2,7 @@ use std::fs;
 use std::path::Path;
 use crate::config::{ServerConfig, RouteConfig};
 use crate::http::HttpRequest;
-    use crate::chunked::{ResponseType, ChunkedResponse, should_use_chunked_encoding};
+use crate::chunked::{ResponseType, ChunkedResponse, should_use_chunked_encoding};
 use crate::session::{get_session_manager, Cookie, get_session_id};
 use crate::directory::handle_directory_request;
 use crate::error_pages::ErrorPageManager;
@@ -25,7 +25,7 @@ pub fn handle_request(
         "DELETE" => handle_delete(&request.path, server_config, error_manager),
         "PUT" => handle_put(request, server_config, error_manager),
         "HEAD" => handle_head(&request.path, server_config, request, error_manager),
-        "OPTIONS" => handle_options(&request.path, server_config),
+        "OPTIONS" => handle_options(&request.path, server_config, error_manager),
         _ => ResponseType::ContentLength(error_manager.error_response(405, "Method Not Allowed", server_config))
     }
 }
@@ -36,7 +36,7 @@ fn validate_request(request: &HttpRequest, server_config: &ServerConfig) -> Opti
         return Some((400, "Bad Request"));
     }
     
-    // Check Content-Length 
+    // Check Content-Length against server limits
     if let Some(content_length_str) = request.headers.get("content-length") {
         if let Ok(content_length) = content_length_str.parse::<usize>() {
             if content_length > server_config.client_max_body_size {
@@ -44,6 +44,12 @@ fn validate_request(request: &HttpRequest, server_config: &ServerConfig) -> Opti
             }
         }
     }
+    
+    // Check actual body size against server limits (important!)
+    if request.body.len() > server_config.client_max_body_size {
+        return Some((413, "Payload Too Large"));
+    }
+    
     None
 }
     
@@ -136,7 +142,7 @@ fn handle_post(
         return ResponseType::ContentLength(error_manager.error_response(405, "Method Not Allowed", config));
     };
 
-    // Check size again (redundant but safe)
+    // Size check is done in validate_request, but double-check here too
     if request.body.len() > config.client_max_body_size {
         return ResponseType::ContentLength(error_manager.error_response(413, "Payload Too Large", config));
     }
@@ -203,6 +209,7 @@ fn handle_delete(
     config: &ServerConfig,
     error_manager: &ErrorPageManager
 ) -> ResponseType {
+    // 🔧 FIX: Check if route allows DELETE method
     let Some(route) = config.find_matching_route(path, "DELETE") else {
         return ResponseType::ContentLength(error_manager.error_response(405, "Method Not Allowed", config));
     };
@@ -312,8 +319,10 @@ fn handle_head(
     }
 }
 
-fn handle_options(path: &str, config: &ServerConfig) -> ResponseType {
-    if let Some(route) = config.find_matching_route(path, "OPTIONS") {
+fn handle_options(path: &str, config: &ServerConfig, error_manager: &ErrorPageManager) -> ResponseType {
+    // 🔧 FIX: Check if route exists first, then return allowed methods
+    if let Some(route) = config.find_matching_route(path, "GET") {
+        // Route exists, return its allowed methods
         let allowed_methods = route.methods.join(", ");
         let response = format!(
             "HTTP/1.1 200 OK\r\nAllow: {}\r\nContent-Length: 0\r\nServer: {}\r\n\r\n",
@@ -321,11 +330,8 @@ fn handle_options(path: &str, config: &ServerConfig) -> ResponseType {
         );
         ResponseType::ContentLength(response.into_bytes())
     } else {
-        let response = format!(
-            "HTTP/1.1 200 OK\r\nAllow: GET, POST, DELETE, PUT, HEAD, OPTIONS\r\nContent-Length: 0\r\nServer: {}\r\n\r\n",
-            config.server_name
-        );
-        ResponseType::ContentLength(response.into_bytes())
+        // Route doesn't exist, return 404
+        ResponseType::ContentLength(error_manager.error_response(404, "Not Found", config))
     }
 }
 

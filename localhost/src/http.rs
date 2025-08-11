@@ -1,4 +1,3 @@
-// src/http.rs - Simplified HTTP module
 use crate::session::parse_cookies;
 use std::collections::HashMap;
 
@@ -43,11 +42,20 @@ impl HttpRequest {
                 break;
             }
 
+            // 🔧 FIX: Better header validation
             if let Some((key, value)) = line.split_once(':') {
-                headers.insert(
-                    key.trim().to_lowercase(),
-                    value.trim().to_string(),
-                );
+                let key = key.trim();
+                let value = value.trim();
+                
+                // Validate header name (basic check)
+                if key.is_empty() || key.contains(' ') {
+                    return None; // Invalid header name
+                }
+                
+                headers.insert(key.to_lowercase(), value.to_string());
+            } else {
+                // Header line without colon - malformed
+                return None;
             }
         }
 
@@ -88,16 +96,30 @@ impl HttpRequest {
         })
     }
     
-    // Simple malformation check
+    // 🔧 FIX: Better malformation detection
     pub fn is_malformed(&self) -> bool {
+        // Check for empty method or path
         if self.method.is_empty() || self.path.is_empty() {
             return true;
         }
         
         // Check for valid HTTP methods
-        match self.method.as_str() {
-            "GET" | "POST" | "PUT" | "DELETE" | "HEAD" | "OPTIONS" | "PATCH" => false,
-            _ => true,
+        if !matches!(self.method.as_str(), "GET" | "POST" | "PUT" | "DELETE" | "HEAD" | "OPTIONS" | "PATCH") {
+            return true;
         }
+        
+        // Check for valid path format
+        if !self.path.starts_with('/') && !self.path.starts_with("http") {
+            return true;
+        }
+        
+        // Check for malformed content-length
+        if let Some(cl_str) = self.headers.get("content-length") {
+            if cl_str.parse::<usize>().is_err() {
+                return true;
+            }
+        }
+        
+        false
     }
 }

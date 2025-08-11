@@ -30,6 +30,7 @@ pub enum ConnectionState {
     Reading,
     Writing,
     KeepingAlive,
+    TimedOut,       // 🔧 ADD: Explicit timeout state
 }
 
 impl Connection {
@@ -55,18 +56,34 @@ impl Connection {
 
     // Check if the connection has timed out
     pub fn is_timed_out(&self) -> bool {
-        let elasped = self.last_activity.elapsed();
+        let elapsed = self.last_activity.elapsed();
         let timeout_secs = match self.state {
             ConnectionState::Reading => self.timeout_config.read_timeout_secs,
             ConnectionState::Writing => self.timeout_config.write_timeout_secs,
             ConnectionState::KeepingAlive => self.timeout_config.keepalive_timeout_secs,
+            ConnectionState::TimedOut => return false,
         };
-        elasped > Duration::from_secs(timeout_secs)
+        elapsed > Duration::from_secs(timeout_secs)
     }
 
     // Update last activity timestamp
     pub fn update_activity(&mut self) {
         self.last_activity = Instant::now();
+    }
+    
+    // 🔧 ADD: Handle timeout by sending 408 error page
+    pub fn handle_timeout(&mut self, servers: &HashMap<Token, ServerInstance>, error_manager: &ErrorPageManager) -> bool{
+        if let Some(server) = servers.get(&self.server_token) {
+            println!("⏰ Connection {:?} timed out in state {:?}", self.token, self.state);
+            
+            // Generate 408 Request Timeout error page
+            let timeout_response = error_manager.error_response(408, "Request Timeout", &server.config);
+            self.response = Some(ResponseType::ContentLength(timeout_response));
+            self.bytes_written = 0;
+            self.state = ConnectionState::TimedOut;
+            return true; // Indicate we need to write this response
+        }
+        false
     }
     
     // Handle network events on this connection (data ready to read/write)
@@ -77,12 +94,32 @@ impl Connection {
         event: &mio::event::Event,
         error_manager: &ErrorPageManager
     ) -> Result<bool> {
+        // Check for timeout first (but not if already in TimedOut state)
+        if self.is_timed_out() {
+            if self.handle_timeout(servers, error_manager) {
+                // Switch to writable to send timeout response
+                if let Err(e) = poll.registry().reregister(&mut self.stream, self.token, Interest::WRITABLE) {
+                    eprintln!("Failed to reregister for timeout response: {}", e);
+                    return Ok(true); // Close connection on reregister failure
+                }
+            }
+            return Ok(false); // Keep connection alive to send timeout response
+        }
+
         self.update_activity();
 
         match self.state {
             ConnectionState::Reading => self.handle_read(poll, servers, event, error_manager),
             ConnectionState::Writing => self.handle_write(event),
             ConnectionState::KeepingAlive => self.handle_keepalive(poll, event, servers, error_manager),
+            ConnectionState::TimedOut => {
+                // 🔧 FIX: Send timeout response and then close connection
+                let should_close = self.handle_write(event)?;
+                if should_close {
+                    println!("👋 Connection {:?} closed after sending timeout response", self.token);
+                }
+                Ok(should_close)
+            }
         }
     }
     
@@ -104,16 +141,15 @@ impl Connection {
             Ok(n) => {
                 self.request_buffer.extend_from_slice(&buffer[..n]);
 
-                // Check for oversized request
-                if self.request_buffer.len() > 16 * 1024 * 1024 { // 16MB limit
-                    // Send 413 Request Entity Too Large
+                // Check for oversized request buffer (16MB hard limit)
+                if self.request_buffer.len() > 16 * 1024 * 1024 {
                     let server = servers.get(&self.server_token).unwrap();
                     self.response = Some(ResponseType::ContentLength(
                         error_manager.error_response(413, "Payload Too Large", &server.config)
                     ));
                     self.state = ConnectionState::Writing;
-                    poll.registry().reregister( &mut self.stream, self.token,Interest::WRITABLE)?;
-                    return Ok(false); // Keep connection open for response
+                    poll.registry().reregister(&mut self.stream, self.token, Interest::WRITABLE)?;
+                    return Ok(false);
                 }
                 
                 // Try to parse complete HTTP request
@@ -152,8 +188,14 @@ impl Connection {
                 match self.stream.write(bytes_to_write) {
                     Ok(n) => {
                         self.bytes_written += n;
-                        // Return true if we've sent the entire response
-                        Ok(self.bytes_written >= buffer.len())
+                        let finished = self.bytes_written >= buffer.len();
+                        
+                        // Always close connection after timeout response
+                        if matches!(self.state, ConnectionState::TimedOut) {
+                            return Ok(true);
+                        }
+                        
+                        Ok(finished)
                     }
                     Err(e) if e.kind() == ErrorKind::WouldBlock => Ok(false), // Try again later
                     Err(_) => Ok(true), // Write error - close connection
@@ -224,22 +266,26 @@ impl ConnectionPool {
         self.connections.get_mut(token)
     }
     
-    pub fn check_timeouts(&mut self, error_manager: &ErrorPageManager) -> Vec<Token> {
+    // 🔧 FIX: Handle timeouts by sending error pages first
+    pub fn check_timeouts(&mut self, servers: &HashMap<Token, ServerInstance>, error_manager: &ErrorPageManager) -> Vec<Token> {
         let now = Instant::now();
-        if now.duration_since(self.last_timeout_check) < Duration::from_secs(5) { // runs every 5 seconds
-            return Vec::new();
+        if now.duration_since(self.last_timeout_check) < Duration::from_secs(1) {
+            return Vec::new(); // Check every second for better responsiveness
         }
         
         self.last_timeout_check = now;
-        let mut timed_out = Vec::new();
+        let mut timed_out_tokens = Vec::new();
         
         for (token, connection) in &mut self.connections {
+            // 🔧 FIX: Only check for timeout if not already in TimedOut state
             if connection.is_timed_out() {
-                println!("⏰ Connection {:?} timed out in state ({:?})", token, connection.state);
-                timed_out.push(*token);
+                if connection.handle_timeout(servers, error_manager) {
+                    timed_out_tokens.push(*token);
+                }
             }
         }
-        timed_out
+        
+        timed_out_tokens
     }
     
     pub fn len(&self) -> usize {

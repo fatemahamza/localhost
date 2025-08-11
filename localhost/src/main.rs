@@ -127,76 +127,85 @@ fn main() -> std::io::Result<()> {
     
     // Main event loop
     loop {
-        // Check for timed out connections
-        let timed_out_tokens = connection_pool.check_timeouts(&error_manager);
-        for token in timed_out_tokens {
-            connection_pool.remove_connection(&token);
-            println!("🗑️ Removed timed out connection {:?}", token);
-        }
-        
-        // Poll for events
-        if let Err(e) = poll.poll(&mut events, Some(std::time::Duration::from_millis(100))) {
-            eprintln!("❌ Poll error: {}", e);
-            continue;
-        }
-        
-        for event in events.iter() {
-            let token = event.token();
-            
-            if servers.contains_key(&token) {
-                // Server socket event - new connection
-                if let Some(server) = servers.get_mut(&token) {
-                    match server.accept_connection(Token(next_token), &error_manager) {
-                        Ok(mut connection) => {
-                            if let Err(e) = connection.register(&mut poll) {
-                                eprintln!("❌ Failed to register connection: {}", e);
-                            } else {
-                                println!("🔗 New connection {:?} to server '{}'", 
-                                    Token(next_token), server.config.server_name);
-                                connection_pool.add_connection(Token(next_token), connection);
-                                next_token += 1;
-                            }
-                        }
-                        Err(e) => {
-                            eprintln!("❌ Failed to accept connection on '{}': {}", 
-                                server.config.server_name, e);
-                        }
-                    }
-                }
+    // Check for timed out connections
+    let timed_out_tokens = connection_pool.check_timeouts(&servers, &error_manager);
+    
+    // 🔧 FIX: Reregister timed out connections for writing
+    for token in timed_out_tokens {
+        if let Some(connection) = connection_pool.get_connection(&token) {
+            if let Err(e) = poll.registry().reregister(&mut connection.stream, connection.token, mio::Interest::WRITABLE) {
+                eprintln!("❌ Failed to reregister timed out connection {:?}: {}", token, e);
+                connection_pool.remove_connection(&token);
             } else {
-                // Client connection event
-                let should_remove = if let Some(connection) = connection_pool.get_connection(&token) {
-                    match connection.handle_event(&mut poll, &servers, &event, &error_manager) {
-                        Ok(should_close) => {
-                            if should_close {
-                                println!("👋 Connection {:?} closed normally", token);
-                            }
-                            should_close
-                        }
-                        Err(e) => {
-                            eprintln!("❌ Connection {:?} error: {}", token, e);
-                            true
-                        }
-                    }
-                } else {
-                    true
-                };
-                
-                if should_remove {
-                    connection_pool.remove_connection(&token);
-                }
-            }
-        }
-        
-        // Print stats periodically - simple approach
-        let now = std::time::Instant::now();
-        if now.duration_since(last_stats_time) > std::time::Duration::from_secs(5) {
-            last_stats_time = now;
-            if connection_pool.len() > 0 {
-                println!("📊 Active connections: {}", connection_pool.len());
+                println!("⏰ Connection {:?} reregistered for timeout response", token);
             }
         }
     }
+    
+    // Poll for events
+    if let Err(e) = poll.poll(&mut events, Some(std::time::Duration::from_millis(100))) {
+        eprintln!("❌ Poll error: {}", e);
+        continue;
+    }
+    
+    for event in events.iter() {
+        let token = event.token();
+        
+        if servers.contains_key(&token) {
+            // Server socket event - new connection
+            if let Some(server) = servers.get_mut(&token) {
+                match server.accept_connection(Token(next_token), &error_manager) {
+                    Ok(mut connection) => {
+                        if let Err(e) = connection.register(&mut poll) {
+                            eprintln!("❌ Failed to register connection: {}", e);
+                        } else {
+                            println!("🔗 New connection {:?} to server '{}'", 
+                                Token(next_token), server.config.server_name);
+                            connection_pool.add_connection(Token(next_token), connection);
+                            next_token += 1;
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("❌ Failed to accept connection on '{}': {}", 
+                            server.config.server_name, e);
+                    }
+                }
+            }
+        } else {
+            // Client connection event
+            let should_remove = if let Some(connection) = connection_pool.get_connection(&token) {
+                match connection.handle_event(&mut poll, &servers, &event, &error_manager) {
+                    Ok(should_close) => {
+                        if should_close {
+                            println!("👋 Connection {:?} closed", token);
+                        }
+                        should_close
+                    }
+                    Err(e) => {
+                        eprintln!("❌ Connection {:?} error: {}", token, e);
+                        true
+                    }
+                }
+            } else {
+                println!("⚠ Received event for unknown connection {:?}", token);
+                true
+            };
+            
+            if should_remove {
+                connection_pool.remove_connection(&token);
+            }
+        }
+    }
+    
+    // Print stats periodically - simple approach
+    let now = std::time::Instant::now();
+    if now.duration_since(last_stats_time) > std::time::Duration::from_secs(5) {
+        last_stats_time = now;
+        if connection_pool.len() > 0 {
+            println!("📊 Active connections: {}", connection_pool.len());
+        }
+    }
+}
 }
 
 fn generate_default_config() -> std::io::Result<()> {
@@ -207,7 +216,7 @@ fn generate_default_config() -> std::io::Result<()> {
             println!("✅ Generated default config file: config.toml");
             println!("💡 You can now edit this file to customize your server configuration.");
             
-            // Create essential directories
+            // Create essential directories only
             if let Err(e) = std::fs::create_dir_all("./pages") {
                 eprintln!("⚠ Failed to create pages directory: {}", e);
             } else {
@@ -220,25 +229,7 @@ fn generate_default_config() -> std::io::Result<()> {
                 println!("✅ Created uploads directory");
             }
             
-            // Only create error.html if it doesn't exist
-            if !std::path::Path::new("pages/error.html").exists() {
-                let error_manager = ErrorPageManager::new(&config::ErrorPagesConfig::default()).unwrap();
-                let sample_config = config::ServerConfig {
-                    host: "localhost".to_string(),
-                    port: 8080,
-                    server_name: "localhost".to_string(),
-                    root: "./pages".to_string(),
-                    client_max_body_size: 1024,
-                    timeout: config::TimeOutConfig::default(),
-                    route: vec![],
-                };
-                let sample_page = error_manager.generate_error_page(404, "Not Found", &sample_config);
-                if let Err(e) = std::fs::write("pages/error.html", sample_page) {
-                    eprintln!("⚠ Failed to create sample error page: {}", e);
-                } else {
-                    println!("✅ Created sample error page: pages/error.html");
-                }
-            }
+            println!("💡 Add your index.html, style.css, and error.html to the pages/ directory");
         }
         Err(e) => {
             eprintln!("❌ Failed to generate config file: {}", e);
