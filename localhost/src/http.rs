@@ -15,6 +15,12 @@ impl HttpRequest {
     pub fn parse(data: &[u8]) -> Option<Self> {
         let request_str = String::from_utf8_lossy(data);
 
+        // if !request_str.starts_with("GET ") && !request_str.starts_with("POST ") && 
+        //    !request_str.starts_with("PUT ") && !request_str.starts_with("DELETE ") &&
+        //    !request_str.starts_with("HEAD ") && !request_str.starts_with("OPTIONS ") {
+        //     return None; // This will trigger 400 in validation
+        // }
+
         // Check for complete headers
         if !request_str.contains("\r\n\r\n") {
             return None;
@@ -32,10 +38,16 @@ impl HttpRequest {
 
         let method = parts[0].to_string();
         let path = parts[1].to_string();
+        let version = parts[2];
+
+        if !version.starts_with("HTTP/1.") {
+            return None; // Invalid HTTP version
+        }
 
         // Parse headers
         let mut headers = HashMap::new();
         let mut header_end = 0;
+        let mut has_host_header = false;
 
         for line in lines {
             if line.is_empty() {
@@ -51,12 +63,21 @@ impl HttpRequest {
                 if key.is_empty() || key.contains(' ') {
                     return None; // Invalid header name
                 }
+
+                // Check for required Host header
+                if key.to_lowercase() == "host" {
+                    has_host_header = true;
+                }
                 
                 headers.insert(key.to_lowercase(), value.to_string());
             } else {
                 // Header line without colon - malformed
                 return None;
             }
+        }
+
+        if version == "HTTP/1.1" && !has_host_header {
+            return None; // Missing required Host header
         }
 
         // Parse cookies
