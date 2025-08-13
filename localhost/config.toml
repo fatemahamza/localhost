@@ -36,6 +36,19 @@ read_timeout_secs = 30
 write_timeout_secs = 30
 keepalive_timeout_secs = 60
 
+[[server.redirects]]
+from = "/old"
+to = "/new"
+redirect_type = 301
+
+[[server.redirects]]
+from = "/temp/*"
+to = "/temporary/$1"
+redirect_type = 302
+
+[server.redirects.conditions]
+methods = ["GET"]
+
 [[server]]
 host = "127.0.0.1"
 port = 8081
@@ -54,6 +67,19 @@ directory_listing = true
 read_timeout_secs = 30
 write_timeout_secs = 30
 keepalive_timeout_secs = 60
+
+[[server.redirects]]
+from = "/old"
+to = "/new"
+redirect_type = 301
+
+[[server.redirects]]
+from = "/temp/*"
+to = "/temporary/$1"
+redirect_type = 302
+
+[server.redirects.conditions]
+methods = ["GET"]
 
 [error_pages]
 template_path = "./pages/error.html"

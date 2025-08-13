@@ -23,6 +23,11 @@ pub fn handle_request(
         ));
     }
 
+    // CHECK FOR REDIRECTS FIRST
+    if let Some(redirect) = server_config.find_redirect(&request.path, &request.method) {
+        return handle_redirect(redirect, &request.path, server_config);
+    }
+
     match request.method.as_str() {
         "GET" => handle_get(&request.path, server_config, request, error_manager),
         "POST" => handle_post(request, server_config, error_manager),
@@ -43,6 +48,33 @@ pub fn handle_request(
         )),
     }
 }
+
+fn handle_redirect(
+    redirect: &crate::config::RedirectConfig,
+    original_path: &str,
+    config: &ServerConfig,
+) -> ResponseType {
+    let target_url = redirect.process_redirect_url(original_path);
+    
+    println!("🔀 Redirecting {} -> {} ({})", original_path, target_url, redirect.redirect_type);
+    
+    let status_text = match redirect.redirect_type {
+        301 => "Moved Permanently",
+        302 => "Found",
+        _ => "Found", // Default to 302
+    };
+
+    let response = format!(
+        "HTTP/1.1 {} {}\r\nLocation: {}\r\nContent-Length: 0\r\nServer: {}\r\n\r\n",
+        redirect.redirect_type,
+        status_text,
+        target_url,
+        config.server_name
+    );
+
+    ResponseType::ContentLength(response.into_bytes())
+}
+
 
 fn validate_request(
     request: &HttpRequest,
