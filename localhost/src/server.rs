@@ -1,6 +1,5 @@
-// src/server.rs - Updated to work with error manager
 use mio::{Interest, Poll, Token};
-use mio::net::{TcpListener, TcpStream};
+use mio::net::TcpListener;
 use std::io::Result;
 use crate::config::ServerConfig;
 use crate::connection::Connection;

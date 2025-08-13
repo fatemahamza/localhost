@@ -1,7 +1,5 @@
-use serde::de::value::Error;
 use serde::{Deserialize, Serialize};
-use toml::value::Time;
-use std::{default, fs};
+use std::fs;
 use std::path::Path;
 use std::io;
 use std::collections::HashMap;
@@ -156,22 +154,6 @@ impl ServerConfig {
     }
 }
 
-impl TimeOutConfig {
-    pub fn validate(&self) -> Result<(), ConfigError> {
-        if self.read_timeout_secs == 0 {
-            return Err(ConfigError::InvalidTimeout("read_timeout_secs cannot be 0".to_string()));
-        }
-        if self.write_timeout_secs == 0 {
-            return Err(ConfigError::InvalidTimeout("write_timeout_secs cannot be 0".to_string()));
-        }
-        if self.keepalive_timeout_secs == 0 {
-            return Err(ConfigError::InvalidTimeout("keepalive_timeout_secs cannot be 0".to_string()));
-        }
-
-        Ok(())
-    }
-}
-
 impl RouteConfig {
     // Validate route configuration
     pub fn validate(&self) -> Result<(), ConfigError> {
@@ -254,8 +236,6 @@ pub enum ConfigError {
     #[error("Config file not found: {0}")]
     ConfigFileNotFound(String),
 
-    #[error("Invalid timeout configuration: {0}")]
-    InvalidTimeout(String),
 }
 
 impl Config {
@@ -364,53 +344,5 @@ impl Config {
             .map_err(|e| ConfigError::TomlSerError(e.to_string()))?;
         fs::write(path, toml_string)?;
         Ok(())
-    }
-}
-
-impl ErrorPagesConfig {
-    pub fn validate(&self) -> Result<(), ConfigError> {
-        // Check if template path exists
-        if !Path::new(&self.template_path).exists() {
-            // Don't error out if the template path doesn't exist - we'll create it
-            if self.template_path != default_error_template() {
-                return Err(ConfigError::IoError(io::Error::new(
-                    io::ErrorKind::NotFound,
-                    format!("Error template not found: {}", self.template_path)
-                )));
-            }
-        }
-
-        // Validate custom pages exist
-        for (code, path) in &self.custom_pages {
-            if !Path::new(path).exists() {
-                return Err(ConfigError::IoError(io::Error::new(
-                    io::ErrorKind::NotFound,
-                    format!("Custom error page for {} not found: {}", code, path)
-                )));
-            }
-        }
-        Ok(())
-    }
-}
-
-// Function to load config with fallback to default
-pub fn load_config_with_fallback(config_path: &str) -> (Vec<ServerConfig>, ErrorPagesConfig) {
-    match Config::from_file(config_path) {
-        Ok(config) => {
-            println!("✓ Loaded configuration from {}", config_path);
-            (config.server, config.error_pages)
-        }
-        Err(ConfigError::ConfigFileNotFound(_)) => {
-            eprintln!("⚠ Config file '{}' not found, using default configuration", config_path);
-            eprintln!("💡 Generate a config file with: cargo run -- --generate-config");
-            let default_config = Config::default();
-            (default_config.server, default_config.error_pages)
-        }
-        Err(e) => {
-            eprintln!("❌ Error loading config file '{}': {}", config_path, e);
-            eprintln!("💡 Using default configuration as fallback");
-            let default_config = Config::default();
-            (default_config.server, default_config.error_pages)
-        }
     }
 }

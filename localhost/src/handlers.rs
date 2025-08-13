@@ -391,77 +391,6 @@ fn handle_put(
     }
 }
 
-fn handle_head(
-    path: &str,
-    config: &ServerConfig,
-    _request: &HttpRequest,
-    error_manager: &ErrorPageManager,
-) -> ResponseType {
-    if check_directory_traversal(path) {
-        println!("🚫 Directory traversal attempt blocked in HEAD: {}", path);
-        return ResponseType::ContentLength(error_manager.error_response(403, "Forbidden", config));
-    }
-
-    let Some(route) = config.find_matching_route(path, "HEAD") else {
-        return ResponseType::ContentLength(error_manager.error_response(404, "Not Found", config));
-    };
-
-    let file_root = route.root.as_ref().unwrap_or(&config.root);
-    let mut file_path = path.trim_start_matches('/');
-
-    if file_path.is_empty() || file_path.ends_with('/') {
-        file_path = route
-            .index
-            .as_ref()
-            .map(|s| s.as_str())
-            .unwrap_or("index.html");
-    }
-
-    // // SECURITY CHECK FIRST
-    if check_directory_traversal(path) {
-        println!("🚫 Directory traversal attempt blocked: {}", path);
-        return ResponseType::ContentLength(error_manager.error_response(403, "Forbidden", config));
-    }
-
-    let full_path = format!("{}/{}", file_root, file_path);
-
-    match fs::metadata(&full_path) {
-        Ok(metadata) => {
-            let content_type = get_content_type(&full_path);
-            let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nServer: {}\r\n\r\n",
-                content_type,
-                metadata.len(),
-                config.server_name
-            );
-            ResponseType::ContentLength(response.into_bytes())
-        }
-        Err(_) => {
-            ResponseType::ContentLength(error_manager.error_response(404, "Not Found", config))
-        }
-    }
-}
-
-fn handle_options(
-    path: &str,
-    config: &ServerConfig,
-    error_manager: &ErrorPageManager,
-) -> ResponseType {
-    // 🔧 FIX: Check if route exists first, then return allowed methods
-    if let Some(route) = config.find_matching_route(path, "GET") {
-        // Route exists, return its allowed methods
-        let allowed_methods = route.methods.join(", ");
-        let response = format!(
-            "HTTP/1.1 200 OK\r\nAllow: {}\r\nContent-Length: 0\r\nServer: {}\r\n\r\n",
-            allowed_methods, config.server_name
-        );
-        ResponseType::ContentLength(response.into_bytes())
-    } else {
-        // Route doesn't exist, return 404
-        ResponseType::ContentLength(error_manager.error_response(404, "Not Found", config))
-    }
-}
-
 fn get_content_type(path: &str) -> &'static str {
     match Path::new(path).extension().and_then(|s| s.to_str()) {
         Some("html") => "text/html",
@@ -485,36 +414,4 @@ fn get_content_type(path: &str) -> &'static str {
         Some("md") => "text/markdown",
         _ => "application/octet-stream",
     }
-}
-
-fn url_decode(s: &str) -> String {
-    let mut result = String::new();
-    let mut chars = s.chars().peekable();
-
-    while let Some(c) = chars.next() {
-        if c == '%' {
-            // Try to parse next two characters as hex
-            let hex1 = chars.next();
-            let hex2 = chars.next();
-
-            if let (Some(h1), Some(h2)) = (hex1, hex2) {
-                let hex_str = format!("{}{}", h1, h2);
-                if let Ok(byte_val) = u8::from_str_radix(&hex_str, 16) {
-                    result.push(byte_val as char);
-                    continue;
-                }
-            }
-            // If hex parsing fails, just add the % and continue
-            result.push(c);
-            if let Some(h1) = hex1 {
-                result.push(h1);
-            }
-            if let Some(h2) = hex2 {
-                result.push(h2);
-            }
-        } else {
-            result.push(c);
-        }
-    }
-    result
 }

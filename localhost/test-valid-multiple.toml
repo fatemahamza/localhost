@@ -1,0 +1,58 @@
+# test-valid-multiple.toml - This should PASS validation
+
+[[server]]
+server_name = "server_one"
+host = "127.0.0.1"
+port = 8080
+root = "./pages"
+client_max_body_size = 1048576
+
+[[server.route]]
+path = "/"
+methods = ["GET", "POST"]
+root = "./pages"
+index = "index.html"
+
+[server.timeout]
+read_timeout_secs = 30
+write_timeout_secs = 30
+keepalive_timeout_secs = 60
+
+[[server]]
+server_name = "server_two"
+host = "127.0.0.1" 
+port = 8081  # Different port - OK
+root = "./pages"
+client_max_body_size = 1048576
+
+[[server.route]]
+path = "/"
+methods = ["GET"]
+root = "./pages"
+index = "index.html"
+
+[server.timeout]
+read_timeout_secs = 30
+write_timeout_secs = 30
+keepalive_timeout_secs = 60
+
+[[server]]
+server_name = "server_three"
+host = "0.0.0.0"
+port = 8080  # Same port but different host - OK
+root = "./pages"
+client_max_body_size = 1048576
+
+[[server.route]]
+path = "/"
+methods = ["GET"]
+root = "./pages"
+index = "index.html"
+
+[server.timeout]
+read_timeout_secs = 30
+write_timeout_secs = 30
+keepalive_timeout_secs = 60
+
+[error_pages]
+template_path = "./pages/error.html"

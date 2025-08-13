@@ -29,7 +29,6 @@ pub struct Connection {
 pub enum ConnectionState {
     Reading,
     Writing,
-    KeepingAlive,
     TimedOut, // 🔧 ADD: Explicit timeout state
 }
 
@@ -66,7 +65,6 @@ impl Connection {
         let timeout_secs = match self.state {
             ConnectionState::Reading => self.timeout_config.read_timeout_secs,
             ConnectionState::Writing => self.timeout_config.write_timeout_secs,
-            ConnectionState::KeepingAlive => self.timeout_config.keepalive_timeout_secs,
             ConnectionState::TimedOut => return false,
         };
         elapsed > Duration::from_secs(timeout_secs)
@@ -128,9 +126,7 @@ impl Connection {
         match self.state {
             ConnectionState::Reading => self.handle_read(poll, servers, event, error_manager),
             ConnectionState::Writing => self.handle_write(event),
-            ConnectionState::KeepingAlive => {
-                self.handle_keepalive(poll, event, servers, error_manager)
-            }
+
             ConnectionState::TimedOut => {
                 // 🔧 FIX: Send timeout response and then close connection
                 let should_close = self.handle_write(event)?;
@@ -311,31 +307,6 @@ impl Connection {
         }
     }
 
-    // Handle keep-alive state (waiting for next request)
-    fn handle_keepalive(
-        &mut self,
-        poll: &mut Poll,
-        event: &mio::event::Event,
-        servers: &HashMap<Token, ServerInstance>,
-        error_manager: &ErrorPageManager,
-    ) -> Result<bool> {
-        if event.is_readable() {
-            // New request coming in, switch back to reading mode
-            self.request_buffer.clear();
-            self.response = None;
-            self.bytes_written = 0;
-            self.state = ConnectionState::Reading;
-
-            // Reregister for read events
-            poll.registry()
-                .reregister(&mut self.stream, self.token, Interest::READABLE)?;
-
-            // Process the new request
-            self.handle_read(poll, servers, event, error_manager)
-        } else {
-            Ok(false) // Continue waiting
-        }
-    }
 }
 
 // Connection pool for managing multiple connections and their timeouts

@@ -117,30 +117,4 @@ impl HttpRequest {
         })
     }
     
-    // 🔧 FIX: Better malformation detection
-    pub fn is_malformed(&self) -> bool {
-        // Check for empty method or path
-        if self.method.is_empty() || self.path.is_empty() {
-            return true;
-        }
-        
-        // Check for valid HTTP methods
-        if !matches!(self.method.as_str(), "GET" | "POST" | "PUT" | "DELETE" | "HEAD" | "OPTIONS" | "PATCH") {
-            return true;
-        }
-        
-        // Check for valid path format
-        if !self.path.starts_with('/') && !self.path.starts_with("http") {
-            return true;
-        }
-        
-        // Check for malformed content-length
-        if let Some(cl_str) = self.headers.get("content-length") {
-            if cl_str.parse::<usize>().is_err() {
-                return true;
-            }
-        }
-        
-        false
-    }
 }

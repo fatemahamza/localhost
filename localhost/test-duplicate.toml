@@ -1,0 +1,40 @@
+# test-duplicate.toml - This should FAIL validation
+
+[[server]]
+server_name = "main_server"
+host = "127.0.0.1"
+port = 8080
+root = "./pages"
+client_max_body_size = 1048576
+
+[[server.route]]
+path = "/"
+methods = ["GET", "POST"]
+root = "./pages"
+index = "index.html"
+
+[server.timeout]
+read_timeout_secs = 30
+write_timeout_secs = 30
+keepalive_timeout_secs = 60
+
+[[server]]
+server_name = "duplicate_server"  
+host = "127.0.0.1"
+port = 8080  # DUPLICATE PORT - should cause error
+root = "./pages2"
+client_max_body_size = 1048576
+
+[[server.route]]
+path = "/"
+methods = ["GET"]
+root = "./pages2"
+index = "index.html"
+
+[server.timeout]
+read_timeout_secs = 30
+write_timeout_secs = 30
+keepalive_timeout_secs = 60
+
+[error_pages]
+template_path = "./pages/error.html"
