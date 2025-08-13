@@ -25,6 +25,8 @@ pub struct ServerConfig {
     pub route: Vec<RouteConfig>,
     #[serde(default)]
     pub timeout: TimeOutConfig,
+    #[serde(default)]
+    pub redirects: Vec<RedirectConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -57,6 +59,24 @@ pub struct TimeOutConfig {
     pub keepalive_timeout_secs: u64, // in seconds
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RedirectConfig {
+    pub from: String,
+    pub to: String,
+    #[serde(default = "default_redirect_type")]
+    pub redirect_type: u16, // 301 or 302
+    #[serde(default)]
+    pub conditions: Option<RedirectConditions>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RedirectConditions {
+    #[serde(default)]
+    pub methods: Option<Vec<String>>,
+    #[serde(default)]
+    pub headers: Option<HashMap<String, String>>,
+}
+
 // Default values for optional fields
 fn default_client_max_body_size() -> usize {
     1_048_576 // 1MB default
@@ -80,6 +100,10 @@ fn default_write_timeout() -> u64 {
 
 fn default_keepalive_timeout() -> u64 {
     60 // 60 seconds
+}
+
+fn default_redirect_type() -> u16 {
+    301 // Default to permanent redirect
 }
 
 impl Default for RouteConfig {
@@ -152,7 +176,70 @@ impl ServerConfig {
             route.validate()?;
         }
 
+        // Validate redirects
+        for redirect in &self.redirects {
+            redirect.validate()?;
+        }
+
+        // Check for redirect loops
+        self.validate_redirect_loops()?;
+
         Ok(())
+    }
+
+    fn validate_redirect_loops(&self) -> Result<(), ConfigError> {
+        for redirect in &self.redirects {
+            if self.detect_redirect_loop(&redirect.from, &mut std::collections::HashSet::new(), 10)? {
+                return Err(ConfigError::RedirectLoop(redirect.from.clone()));
+            }
+        }
+        Ok(())
+    }
+
+    fn detect_redirect_loop(&self, path: &str, visited: &mut std::collections::HashSet<String>, max_depth: usize) -> Result<bool, ConfigError> {
+        if visited.len() > max_depth {
+            return Ok(true); // Assume loop if too deep
+        }
+        
+        if visited.contains(path) {
+            return Ok(true); // Loop detected
+        }
+        
+        visited.insert(path.to_string());
+        
+        // Find redirect for this path
+        if let Some(redirect) = self.find_redirect(path, "GET") {
+            return self.detect_redirect_loop(&redirect.to, visited, max_depth);
+        }
+        
+        Ok(false)
+    }
+
+    pub fn find_redirect(&self, path: &str, method: &str) -> Option<&RedirectConfig> {
+        self.redirects.iter().find(|redirect| {
+            // Check if path matches
+            let path_matches = if redirect.from.ends_with('*') {
+                let prefix = &redirect.from[..redirect.from.len() - 1];
+                path.starts_with(prefix)
+            } else {
+                path == redirect.from
+            };
+
+            if !path_matches {
+                return false;
+            }
+
+            // Check method conditions
+            if let Some(ref conditions) = redirect.conditions {
+                if let Some(ref methods) = conditions.methods {
+                    if !methods.contains(&method.to_string()) {
+                        return false;
+                    }
+                }
+            }
+
+            true
+        })
     }
 }
 
@@ -207,6 +294,39 @@ impl RouteConfig {
     }
 }
 
+impl RedirectConfig {
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        if self.from.is_empty() {
+            return Err(ConfigError::InvalidRedirectPath("from path cannot be empty".to_string()));
+        }
+
+        if self.to.is_empty() {
+            return Err(ConfigError::InvalidRedirectPath("to path cannot be empty".to_string()));
+        }
+
+        if !self.from.starts_with('/') {
+            return Err(ConfigError::InvalidRedirectPath(format!("from path must start with '/': {}", self.from)));
+        }
+
+        if !self.redirect_type == 301 && !self.redirect_type == 302 {
+            return Err(ConfigError::InvalidRedirectType(self.redirect_type));
+        }
+
+        Ok(())
+    }
+
+    pub fn process_redirect_url(&self, original_path: &str) -> String {
+        if self.from.ends_with('*') && self.to.contains("$1") {
+            let prefix = &self.from[..self.from.len() - 1];
+            if original_path.starts_with(prefix) {
+                let captured = &original_path[prefix.len()..];
+                return self.to.replace("$1", captured);
+            }
+        }
+        self.to.clone()
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
     #[error("IO error reading config file: {0}")]
@@ -256,6 +376,15 @@ pub enum ConfigError {
 
     #[error("Invalid timeout configuration: {0}")]
     InvalidTimeout(String),
+
+    #[error("Invalid redirect path: {0}")]
+    InvalidRedirectPath(String),
+    
+    #[error("Invalid redirect type: {0}")]
+    InvalidRedirectType(u16),
+    
+    #[error("Redirect loop detected starting from: {0}")]
+    RedirectLoop(String),
 }
 
 impl Config {
@@ -312,6 +441,23 @@ impl Config {
                     root: "./pages".to_string(),
                     client_max_body_size: 1_048_576,
                     timeout: TimeOutConfig::default(),
+                    redirects: vec![
+                        RedirectConfig {
+                            from: "/old".to_string(),
+                            to: "/new".to_string(),
+                            redirect_type: 301,
+                            conditions: None,
+                        },
+                        RedirectConfig {
+                            from: "/temp/*".to_string(),
+                            to: "/temporary/$1".to_string(),
+                            redirect_type: 302,
+                            conditions: Some(RedirectConditions {
+                                methods: Some(vec!["GET".to_string()]),
+                                headers: None,
+                            }),
+                        },
+                    ],
                     route: vec![
                         RouteConfig {
                             path: "/".to_string(),
@@ -343,6 +489,23 @@ impl Config {
                     root: "./pages".to_string(),
                     client_max_body_size: 2_097_152,
                     timeout: TimeOutConfig::default(),
+                    redirects: vec![
+                        RedirectConfig {
+                            from: "/old".to_string(),
+                            to: "/new".to_string(),
+                            redirect_type: 301,
+                            conditions: None,
+                        },
+                        RedirectConfig {
+                            from: "/temp/*".to_string(),
+                            to: "/temporary/$1".to_string(),
+                            redirect_type: 302,
+                            conditions: Some(RedirectConditions {
+                                methods: Some(vec!["GET".to_string()]),
+                                headers: None,
+                            }),
+                        },
+                    ],
                     route: vec![
                         RouteConfig {
                             path: "/".to_string(),
