@@ -37,6 +37,10 @@ pub struct RouteConfig {
     pub index: Option<String>,
     #[serde(default = "default_directory_listing")]
     pub directory_listing: bool,
+    #[serde(default)]
+    pub cgi_extension: Option<String>,
+    #[serde(default)]
+    pub cgi_interpreter: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -112,6 +116,8 @@ impl Default for RouteConfig {
             root: None,
             index: None,
             directory_listing: false,
+            cgi_extension: None,
+            cgi_interpreter: None,
         }
     }
 }
@@ -137,9 +143,13 @@ impl Default for TimeOutConfig {
 
 impl ServerConfig {
     pub fn find_matching_route(&self, path: &str, method: &str) -> Option<&RouteConfig> {
-        self.route.iter().find(|route| {
+        // Sort routes by path length (longest first) to match most specific routes first
+        let mut routes: Vec<&RouteConfig> = self.route.iter().collect();
+        routes.sort_by(|a, b| b.path.len().cmp(&a.path.len()));
+        
+        routes.iter().find(|route| {
             path.starts_with(&route.path) && route.methods.contains(&method.to_string())
-        })
+        }).copied()
     }
 
     // Validate server configuration
@@ -272,6 +282,14 @@ impl RouteConfig {
             }
         }
 
+        // Validate CGI configuration
+        if let (Some(_), None) = (&self.cgi_extension, &self.cgi_interpreter) {
+            return Err(ConfigError::InvalidCgiConfig("CGI extension specified without interpreter".to_string()));
+        }
+        if let (None, Some(_)) = (&self.cgi_extension, &self.cgi_interpreter) {
+            return Err(ConfigError::InvalidCgiConfig("CGI interpreter specified without extension".to_string()));
+        }
+
         Ok(())
     }
 }
@@ -290,7 +308,8 @@ impl RedirectConfig {
             return Err(ConfigError::InvalidRedirectPath(format!("from path must start with '/': {}", self.from)));
         }
 
-        if !self.redirect_type == 301 && !self.redirect_type == 302 {
+        // FIX: Change != instead of !==
+        if self.redirect_type != 301 && self.redirect_type != 302 {
             return Err(ConfigError::InvalidRedirectType(self.redirect_type));
         }
 
@@ -356,7 +375,6 @@ pub enum ConfigError {
     #[error("Config file not found: {0}")]
     ConfigFileNotFound(String),
 
-
     #[error("Invalid redirect path: {0}")]
     InvalidRedirectPath(String),
     
@@ -365,6 +383,12 @@ pub enum ConfigError {
     
     #[error("Redirect loop detected starting from: {0}")]
     RedirectLoop(String),
+
+    #[error("Invalid timeout configuration: {0}")]
+    InvalidTimeout(String),
+
+    #[error("Invalid CGI configuration: {0}")]
+    InvalidCgiConfig(String),
 }
 
 impl Config {
@@ -445,6 +469,8 @@ impl Config {
                             root: Some("./pages".to_string()),
                             index: Some("index.html".to_string()),
                             directory_listing: true,
+                            cgi_extension: None,
+                            cgi_interpreter: None,
                         },
                         RouteConfig {
                             path: "/upload".to_string(),
@@ -452,6 +478,17 @@ impl Config {
                             root: Some("./uploads".to_string()),
                             index: None,
                             directory_listing: true,
+                            cgi_extension: None,
+                            cgi_interpreter: None,
+                        },
+                        RouteConfig {
+                            path: "/cgi-bin".to_string(),
+                            methods: vec!["GET".to_string(), "POST".to_string()],
+                            root: Some("./cgi-bin".to_string()),
+                            index: None,
+                            directory_listing: false,
+                            cgi_extension: Some("py".to_string()),
+                            cgi_interpreter: Some("python3".to_string()),
                         },
                         RouteConfig {
                             path: "/api".to_string(),
@@ -459,6 +496,8 @@ impl Config {
                             root: None,
                             index: None,
                             directory_listing: false,
+                            cgi_extension: None,
+                            cgi_interpreter: None,
                         },
                     ],
                 },
@@ -469,6 +508,7 @@ impl Config {
                     root: "./pages".to_string(),
                     client_max_body_size: 2_097_152,
                     timeout: TimeOutConfig::default(),
+                    // FIX: Add missing redirects field
                     redirects: vec![
                         RedirectConfig {
                             from: "/old".to_string(),
@@ -493,6 +533,8 @@ impl Config {
                             root: Some("./pages".to_string()),
                             index: Some("index.html".to_string()),
                             directory_listing: true,
+                            cgi_extension: None,
+                            cgi_interpreter: None,
                         },
                     ],
                 },

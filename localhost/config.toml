@@ -19,8 +19,19 @@ directory_listing = true
 [[server.route]]
 path = "/upload"
 methods = ["POST"]
-root = "./upload"
+root = "./uploads"
 directory_listing = true
+
+[[server.route]]
+path = "/cgi-bin"
+methods = [
+    "GET",
+    "POST",
+]
+root = "./cgi-bin"
+directory_listing = false
+cgi_extension = "py"
+cgi_interpreter = "python3"
 
 [[server.route]]
 path = "/api"

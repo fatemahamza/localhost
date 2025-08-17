@@ -7,6 +7,7 @@ mod config;
 mod connection;
 mod directory;
 mod error_pages;
+mod cgi;
 mod handlers;
 mod http;
 mod server;

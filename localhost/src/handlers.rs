@@ -1,3 +1,4 @@
+use crate::cgi::CgiExecutor;
 use crate::chunked::{ChunkedResponse, ResponseType, should_use_chunked_encoding};
 use crate::config::{RouteConfig, ServerConfig};
 use crate::directory::handle_directory_request;
@@ -55,9 +56,12 @@ fn handle_redirect(
     config: &ServerConfig,
 ) -> ResponseType {
     let target_url = redirect.process_redirect_url(original_path);
-    
-    println!("🔀 Redirecting {} -> {} ({})", original_path, target_url, redirect.redirect_type);
-    
+
+    println!(
+        "🔀 Redirecting {} -> {} ({})",
+        original_path, target_url, redirect.redirect_type
+    );
+
     let status_text = match redirect.redirect_type {
         301 => "Moved Permanently",
         302 => "Found",
@@ -66,15 +70,11 @@ fn handle_redirect(
 
     let response = format!(
         "HTTP/1.1 {} {}\r\nLocation: {}\r\nContent-Length: 0\r\nServer: {}\r\n\r\n",
-        redirect.redirect_type,
-        status_text,
-        target_url,
-        config.server_name
+        redirect.redirect_type, status_text, target_url, config.server_name
     );
 
     ResponseType::ContentLength(response.into_bytes())
 }
-
 
 fn validate_request(
     request: &HttpRequest,
@@ -114,26 +114,56 @@ fn handle_get(
     request: &HttpRequest,
     error_manager: &ErrorPageManager,
 ) -> ResponseType {
-    // 🔧 FIX: SECURITY CHECK FIRST - before anything else
+    // Security check first
     if check_directory_traversal(path) {
         println!("🚫 Directory traversal attempt blocked: {}", path);
         return ResponseType::ContentLength(error_manager.error_response(403, "Forbidden", config));
     }
-    
-    // Then check if route exists for GET method
+
+    println!("🔍 Request path: '{}'", path);
+    println!("🔍 Available routes:");
+    for route in &config.route {
+        println!("  - '{}' methods: {:?}", route.path, route.methods);
+    }
+
     let Some(route) = config.find_matching_route(path, "GET") else {
+        println!("❌ No route found for path: '{}'", path);
         return ResponseType::ContentLength(error_manager.error_response(404, "Not Found", config));
     };
 
+    println!("✅ Found route: '{}'", route.path);
+
     let file_root = route.root.as_ref().unwrap_or(&config.root);
-    let file_path = path.trim_start_matches('/');
-    
+    let file_path = path.trim_start_matches(&route.path).trim_start_matches('/');
+
     let full_path = if file_path.is_empty() || file_path.ends_with('/') {
         format!("{}/{}", file_root, file_path.trim_end_matches('/'))
     } else {
         format!("{}/{}", file_root, file_path)
     };
-    
+
+    println!("🔍 File root: '{}'", file_root);
+    println!("🔍 File path: '{}'", file_path);
+    println!("🔍 Full path: '{}'", full_path);
+    println!("🔍 File exists: {}", Path::new(&full_path).exists());
+
+    // Check for CGI execution FIRST (before checking if it's a directory)
+    let cgi_executor = CgiExecutor::default();
+    if Path::new(&full_path).is_file() && cgi_executor.is_cgi_file(&full_path, route) {
+        println!("🔧 Executing CGI script: {}", full_path);
+        match cgi_executor.execute_cgi(&full_path, request, config, route) {
+            Ok(response) => return response,
+            Err(cgi_error) => {
+                println!("❌ CGI execution failed: {}", cgi_error);
+                return ResponseType::ContentLength(error_manager.error_response(
+                    500,
+                    "Internal Server Error",
+                    config,
+                ));
+            }
+        }
+    }
+
     // Session handling
     let mut extra_headers = String::new();
     if get_session_id(&request.cookies).is_none() {
@@ -142,7 +172,7 @@ fn handle_get(
         let cookie = Cookie::new("SESSID".to_string(), session_id);
         extra_headers = format!("Set-Cookie: {}\r\n", cookie.to_header());
     }
-    
+
     if Path::new(&full_path).is_dir() {
         handle_directory_request(
             &full_path,
@@ -160,20 +190,21 @@ fn handle_get(
 // Make sure you also have this function in your handlers.rs
 fn check_directory_traversal(path: &str) -> bool {
     // Check for directory traversal patterns (both plain and URL-encoded)
-    if path.contains("..") || 
-       path.contains("../") || 
-       path.contains("..\\") ||
-       path.contains("%2e%2e") ||
-       path.contains("%2E%2E") ||
-       path.contains("..%2f") ||
-       path.contains("..%2F") ||
-       path.contains("%2e%2e%2f") ||
-       path.contains("%2E%2E%2F") ||
-       path.contains("%2f%2e%2e") ||
-       path.contains("%2F%2E%2E") {
+    if path.contains("..")
+        || path.contains("../")
+        || path.contains("..\\")
+        || path.contains("%2e%2e")
+        || path.contains("%2E%2E")
+        || path.contains("..%2f")
+        || path.contains("..%2F")
+        || path.contains("%2e%2e%2f")
+        || path.contains("%2E%2E%2F")
+        || path.contains("%2f%2e%2e")
+        || path.contains("%2F%2E%2E")
+    {
         return true;
     }
-    
+
     false
 }
 
@@ -241,6 +272,27 @@ fn handle_post(
             "Payload Too Large",
             config,
         ));
+    }
+
+    // Check for CGI execution
+    let file_root = route.root.as_ref().unwrap_or(&config.root);
+    let file_path = request.path.trim_start_matches('/');
+    let full_path = format!("{}/{}", file_root, file_path);
+
+    let cgi_executor = CgiExecutor::default();
+    if Path::new(&full_path).is_file() && cgi_executor.is_cgi_file(&full_path, route) {
+        println!("🔧 Executing CGI script via POST: {}", full_path);
+        match cgi_executor.execute_cgi(&full_path, request, config, route) {
+            Ok(response) => return response,
+            Err(cgi_error) => {
+                println!("❌ CGI execution failed: {}", cgi_error);
+                return ResponseType::ContentLength(error_manager.error_response(
+                    500,
+                    "Internal Server Error",
+                    config,
+                ));
+            }
+        }
     }
 
     if request.path.starts_with("/upload") {
@@ -331,7 +383,7 @@ fn handle_delete(
     config: &ServerConfig,
     error_manager: &ErrorPageManager,
 ) -> ResponseType {
-   if check_directory_traversal(path) {
+    if check_directory_traversal(path) {
         println!("🚫 Directory traversal attempt blocked in DELETE: {}", path);
         return ResponseType::ContentLength(error_manager.error_response(403, "Forbidden", config));
     }
@@ -372,8 +424,11 @@ fn handle_put(
     config: &ServerConfig,
     error_manager: &ErrorPageManager,
 ) -> ResponseType {
-   if check_directory_traversal(&request.path) {
-        println!("🚫 Directory traversal attempt blocked in PUT: {}", request.path);
+    if check_directory_traversal(&request.path) {
+        println!(
+            "🚫 Directory traversal attempt blocked in PUT: {}",
+            request.path
+        );
         return ResponseType::ContentLength(error_manager.error_response(403, "Forbidden", config));
     }
 
