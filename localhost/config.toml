@@ -18,7 +18,10 @@ directory_listing = true
 
 [[server.route]]
 path = "/upload"
-methods = ["POST"]
+methods = [
+    "POST",
+    "DELETE",
+]
 root = "./uploads"
 directory_listing = true
 
@@ -32,15 +35,6 @@ root = "./cgi-bin"
 directory_listing = false
 cgi_extension = "py"
 cgi_interpreter = "python3"
-
-[[server.route]]
-path = "/api"
-methods = [
-    "GET",
-    "POST",
-    "DELETE",
-]
-directory_listing = false
 
 [server.timeout]
 read_timeout_secs = 30

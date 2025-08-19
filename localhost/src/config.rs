@@ -384,8 +384,8 @@ pub enum ConfigError {
     #[error("Redirect loop detected starting from: {0}")]
     RedirectLoop(String),
 
-    #[error("Invalid timeout configuration: {0}")]
-    InvalidTimeout(String),
+    // #[error("Invalid timeout configuration: {0}")]
+    // InvalidTimeout(String),
 
     #[error("Invalid CGI configuration: {0}")]
     InvalidCgiConfig(String),
@@ -474,7 +474,7 @@ impl Config {
                         },
                         RouteConfig {
                             path: "/upload".to_string(),
-                            methods: vec!["POST".to_string()],
+                            methods: vec!["POST".to_string(), "DELETE".to_string()],
                             root: Some("./uploads".to_string()),
                             index: None,
                             directory_listing: true,
@@ -489,15 +489,6 @@ impl Config {
                             directory_listing: false,
                             cgi_extension: Some("py".to_string()),
                             cgi_interpreter: Some("python3".to_string()),
-                        },
-                        RouteConfig {
-                            path: "/api".to_string(),
-                            methods: vec!["GET".to_string(), "POST".to_string(), "DELETE".to_string()],
-                            root: None,
-                            index: None,
-                            directory_listing: false,
-                            cgi_extension: None,
-                            cgi_interpreter: None,
                         },
                     ],
                 },

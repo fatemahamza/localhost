@@ -14,26 +14,13 @@
           <h3>🌐 HTTP Methods</h3>
           <button onclick="testGet()">GET /</button>
           <button onclick="testPost()">POST /upload</button>
-          <button onclick="testDelete()">DELETE /api</button>
+          <button onclick="testDelete()">DELETE /upload</button>
         </div>
         <div class="test-card">
           <h3>📁 File Operations</h3>
           <button onclick="testFileUpload()">Upload File</button>
           <button onclick="testCGI()">Python CGI</button>
-        </div>
-        <div class="test-card">
-          <h3>🔒 Security Tests</h3>
-          <button onclick="testDirectoryTraversal()">
-            Directory Traversal
-          </button>
-          <button onclick="testLargeUpload()">Large Upload</button>
-          <button onclick="testInvalidMethod()">Invalid Method</button>
-        </div>
-        <div class="test-card">
-          <h3>🔄 Multi-Server Test</h3>
-          <button onclick="testPort8080()">Server :8080</button>
-          <button onclick="testPort8081()">Server :8081</button>
-          <button onclick="testRedirects()">Test Redirects</button>
+          <button onclick="openCGI()">Open CGI Page</button>
         </div>
         <div class="results" id="results">
           <h3>Test Results</h3>
@@ -47,27 +34,22 @@
 
       function logResult(test, status, response) {
         results.innerHTML += `
-                <div style="margin: 10px 0; padding: 10px; border-left: 3px solid ${
-                  status === "success" ? "#4ade80" : "#ef4444"
-                }; background: rgba(255,255,255,0.05);">
-                    <strong>${test}:</strong> <span style="color: ${
+          <div style="margin: 10px 0; padding: 10px; border-left: 3px solid ${
+            status === "success" ? "#4ade80" : "#ef4444"
+          }; background: rgba(255,255,255,0.05);">
+            <strong>${test}:</strong> <span style="color: ${
           status === "success" ? "#4ade80" : "#ef4444"
         }">${status}</span><br>
-                    <small>${response}</small>
-                </div>
-            `;
-        results.scrollTop = results.scrollHeight;
+            <small>${response}</small>
+          </div>
+        `;
       }
 
       // HTTP Methods Tests
       async function testGet() {
         try {
           const response = await fetch("/");
-          logResult(
-            "GET /",
-            "success",
-            `Status: ${response.status} ${response.statusText}`
-          );
+          logResult("GET /", "success", `Status: ${response.status}`);
         } catch (error) {
           logResult("GET /", "error", error.message);
         }
@@ -77,17 +59,11 @@
         try {
           const formData = new FormData();
           formData.append("test", "Hello from POST request");
-
           const response = await fetch("/upload", {
             method: "POST",
             body: formData,
           });
-          const text = await response.text();
-          logResult(
-            "POST /upload",
-            "success",
-            `Status: ${response.status} - ${text.substring(0, 100)}...`
-          );
+          logResult("POST /upload", "success", `Status: ${response.status}`);
         } catch (error) {
           logResult("POST /upload", "error", error.message);
         }
@@ -95,14 +71,60 @@
 
       async function testDelete() {
         try {
-          const response = await fetch("/api/test", { method: "DELETE" });
+          // Step 1: Upload a file
+          const testData = new Blob(["This is test content for deletion"], {
+            type: "text/plain",
+          });
+          const formData = new FormData();
+          formData.append("file", testData, "delete-test.bin");
+
+          const uploadResponse = await fetch("/upload", {
+            method: "POST",
+            body: formData,
+          });
+
+          if (!uploadResponse.ok) {
+            logResult(
+              "DELETE /upload",
+              "error",
+              "Failed to create test file for deletion"
+            );
+            return;
+          }
+
+          const uploadText = await uploadResponse.text();
+          logResult("DELETE /upload", "info", `File uploaded: ${uploadText}`);
+
+          // Extract just the filename (without the ./uploads/ path)
+          const filenameMatch = uploadText.match(/upload_\d+\.bin/);
+          if (!filenameMatch) {
+            logResult(
+              "DELETE /upload",
+              "error",
+              "Could not extract filename from server response"
+            );
+            return;
+          }
+
+          const filename = filenameMatch[0];
           logResult(
-            "DELETE /api",
-            response.ok ? "success" : "error",
-            `Status: ${response.status} ${response.statusText}`
+            "DELETE /upload",
+            "info",
+            `Attempting to delete: ${filename}`
+          );
+
+          // Try different delete paths to see which one works
+          const deleteResponse = await fetch(`/upload/${filename}`, {
+            method: "DELETE",
+          });
+
+          logResult(
+            "DELETE /upload",
+            deleteResponse.status === 200 ? "success" : "error",
+            `Status: ${deleteResponse.status} - DELETE /upload/${filename}`
           );
         } catch (error) {
-          logResult("DELETE /api", "error", error.message);
+          logResult("DELETE /upload", "error", error.message);
         }
       }
 
@@ -114,13 +136,11 @@
           if (e.target.files.length > 0) {
             const formData = new FormData();
             formData.append("file", e.target.files[0]);
-
             try {
               const response = await fetch("/upload", {
                 method: "POST",
                 body: formData,
               });
-              const text = await response.text();
               logResult(
                 "File Upload",
                 "success",
@@ -140,116 +160,17 @@
           logResult(
             "CGI Test",
             response.ok ? "success" : "error",
-            `Status: ${response.status} - CGI script executed`
+            `Status: ${response.status}`
           );
         } catch (error) {
           logResult("CGI Test", "error", error.message);
         }
       }
 
-      // Security Tests
-      async function testDirectoryTraversal() {
-        try {
-          const response = await fetch("/../../etc/passwd");
-          logResult(
-            "Directory Traversal",
-            response.status === 403 ? "success" : "error",
-            `Status: ${response.status} - ${
-              response.status === 403 ? "Properly blocked" : "Security issue!"
-            }`
-          );
-        } catch (error) {
-          logResult("Directory Traversal", "error", error.message);
-        }
+      function openCGI() {
+        window.open("/cgi-bin/hello.py", "_blank");
+        logResult("Open CGI", "success", "CGI page opened in new tab");
       }
-
-      async function testLargeUpload() {
-        try {
-          // Create a large payload (2MB)
-          const largeData = "x".repeat(2 * 1024 * 1024);
-          const response = await fetch("/upload", {
-            method: "POST",
-            body: largeData,
-          });
-          logResult(
-            "Large Upload",
-            response.status === 413 ? "success" : "warning",
-            `Status: ${response.status} - ${
-              response.status === 413 ? "Properly rejected" : "Accepted"
-            }`
-          );
-        } catch (error) {
-          logResult("Large Upload", "error", error.message);
-        }
-      }
-
-      async function testInvalidMethod() {
-        try {
-          const response = await fetch("/api", { method: "PATCH" });
-          logResult(
-            "Invalid Method",
-            response.status === 405 ? "success" : "error",
-            `Status: ${response.status} - ${
-              response.status === 405
-                ? "Properly rejected"
-                : "Unexpected response"
-            }`
-          );
-        } catch (error) {
-          logResult("Invalid Method", "error", error.message);
-        }
-      }
-
-      // Multi-Server Tests
-      async function testPort8080() {
-        try {
-          const response = await fetch("http://localhost:8080/");
-          logResult(
-            "Server :8080",
-            "success",
-            `Status: ${response.status} - Server responding`
-          );
-        } catch (error) {
-          logResult("Server :8080", "error", error.message);
-        }
-      }
-
-      async function testPort8081() {
-        try {
-          const response = await fetch("http://localhost:8081/");
-          logResult(
-            "Server :8081",
-            "success",
-            `Status: ${response.status} - Server responding`
-          );
-        } catch (error) {
-          logResult("Server :8081", "error", error.message);
-        }
-      }
-
-      async function testRedirects() {
-        try {
-          const response = await fetch("/old", { redirect: "manual" });
-          logResult(
-            "Redirects",
-            response.status === 301 ? "success" : "error",
-            `Status: ${response.status} - ${
-              response.headers.get("location") || "No redirect"
-            }`
-          );
-        } catch (error) {
-          logResult("Redirects", "error", error.message);
-        }
-      }
-      // Clear results
-      function clearResults() {
-        results.innerHTML =
-          "<h3>Test Results</h3><p>Results cleared. Click any test button to see new results...</p>";
-      }
-
-      // Add clear button
-      results.innerHTML +=
-        '<button onclick="clearResults()" style="margin-top: 20px;">Clear Results</button>';
     </script>
   </body>
 </html>

@@ -2,9 +2,7 @@ use crate::chunked::{ChunkedResponse, ResponseType};
 use crate::config::{RouteConfig, ServerConfig};
 use crate::http::HttpRequest;
 use std::collections::HashMap;
-use std::ffi::OsString;
-use std::fs;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -20,7 +18,7 @@ impl Default for CgiExecutor {
 }
 
 impl CgiExecutor {
-    pub fn new(timeout_secs: u64) -> Self {
+    pub fn _new(timeout_secs: u64) -> Self {
         Self { timeout_secs }
     }
 
@@ -109,7 +107,7 @@ impl CgiExecutor {
         Ok(output.stdout)
     }
 
-    fn wait_with_timeout(&self, mut child: std::process::Child) -> Result<std::process::Output, CgiError> {
+    fn wait_with_timeout(&self, child: std::process::Child) -> Result<std::process::Output, CgiError> {
         use std::thread;
         use std::sync::mpsc;
 
@@ -132,7 +130,7 @@ impl CgiExecutor {
         request: &HttpRequest,
         server_config: &ServerConfig,
         script_path: &Path,
-        route: &RouteConfig,
+        _route: &RouteConfig,
     ) -> Result<HashMap<String, String>, CgiError> {
         let mut env = HashMap::new();
 

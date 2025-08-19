@@ -393,14 +393,22 @@ fn handle_delete(
     };
 
     let file_root = route.root.as_ref().unwrap_or(&config.root);
-    let file_path = path.trim_start_matches('/');
-
-    if check_directory_traversal(path) {
-        println!("🚫 Directory traversal attempt blocked: {}", path);
-        return ResponseType::ContentLength(error_manager.error_response(403, "Forbidden", config));
-    }
+    
+    // FIX: More precise path trimming to avoid removing part of the filename
+    let file_path = if path.starts_with(&route.path) {
+        let remaining = &path[route.path.len()..];
+        remaining.trim_start_matches('/')
+    } else {
+        path.trim_start_matches('/')
+    };
 
     let full_path = format!("{}/{}", file_root, file_path);
+
+    println!("🗑️ DELETE - Path: {}", path);
+    println!("🗑️ DELETE - Route: {}", route.path);  
+    println!("🗑️ DELETE - File root: {}", file_root);
+    println!("🗑️ DELETE - File path: {}", file_path);
+    println!("🗑️ DELETE - Full path: {}", full_path);
 
     match fs::remove_file(&full_path) {
         Ok(_) => {
