@@ -36,6 +36,12 @@ directory_listing = false
 cgi_extension = "py"
 cgi_interpreter = "python3"
 
+[[server.route]]
+path = "/www"
+methods = ["GET"]
+root = "./www"
+directory_listing = true
+
 [server.timeout]
 read_timeout_secs = 30
 write_timeout_secs = 30

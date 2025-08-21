@@ -1,5 +1,5 @@
-use crate::cgi::CgiExecutor;
-use crate::chunked::{ChunkedResponse, ResponseType, should_use_chunked_encoding};
+use crate::cgi::{CgiExecutor, ResponseType as CgiResponseType};
+use crate::chunked::{ResponseBuilder, ResponseType};
 use crate::config::{RouteConfig, ServerConfig};
 use crate::directory::handle_directory_request;
 use crate::error_pages::ErrorPageManager;
@@ -7,6 +7,17 @@ use crate::http::HttpRequest;
 use crate::session::{Cookie, get_session_id, get_session_manager};
 use std::fs;
 use std::path::Path;
+
+// Threshold for when to use chunked encoding (8KB)
+const CHUNKED_THRESHOLD: usize = 8192;
+
+// --- small helper to map CGI responses to the server-wide ResponseType ---
+fn map_cgi_response(resp: CgiResponseType) -> ResponseType {
+    match resp {
+        CgiResponseType::ContentLength(b) => ResponseType::ContentLength(b),
+        CgiResponseType::Chunked(b) => ResponseType::Chunked(b),
+    }
+}
 
 // Main entry point - route requests to appropriate handler based on HTTP method
 pub fn handle_request(
@@ -30,18 +41,15 @@ pub fn handle_request(
     }
 
     match request.method.as_str() {
-        "GET" => handle_get(&request.path, server_config, request, error_manager),
-        "POST" => handle_post(request, server_config, error_manager),
+        "GET"    => handle_get(&request.path, server_config, request, error_manager),
+        "POST"   => handle_post(request, server_config, error_manager),
         "DELETE" => handle_delete(&request.path, server_config, error_manager),
-        "PUT" => handle_put(request, server_config, error_manager),
-        // "HEAD" => handle_head(&request.path, server_config, request, error_manager),
-        // "OPTIONS" => handle_options(&request.path, server_config, error_manager),
-        "PATCH" => ResponseType::ContentLength(error_manager.error_response(
+        "PUT"    => handle_put(request, server_config, error_manager),
+        "PATCH"  => ResponseType::ContentLength(error_manager.error_response(
             405,
             "Method Not Allowed",
             server_config,
         )),
-
         _ => ResponseType::ContentLength(error_manager.error_response(
             405,
             "Method Not Allowed",
@@ -65,7 +73,7 @@ fn handle_redirect(
     let status_text = match redirect.redirect_type {
         301 => "Moved Permanently",
         302 => "Found",
-        _ => "Found", // Default to 302
+        _ => "Found",
     };
 
     let response = format!(
@@ -120,41 +128,37 @@ fn handle_get(
         return ResponseType::ContentLength(error_manager.error_response(403, "Forbidden", config));
     }
 
-    println!("🔍 Request path: '{}'", path);
-    println!("🔍 Available routes:");
-    for route in &config.route {
-        println!("  - '{}' methods: {:?}", route.path, route.methods);
-    }
-
     let Some(route) = config.find_matching_route(path, "GET") else {
         println!("❌ No route found for path: '{}'", path);
         return ResponseType::ContentLength(error_manager.error_response(404, "Not Found", config));
     };
 
-    println!("✅ Found route: '{}'", route.path);
-
     let file_root = route.root.as_ref().unwrap_or(&config.root);
-    let file_path = path.trim_start_matches(&route.path).trim_start_matches('/');
+    let file_path = if path.starts_with(&route.path) {
+        path[route.path.len()..].trim_start_matches('/')
+    } else {
+        path.trim_start_matches('/')
+    };
 
-    let full_path = if file_path.is_empty() || file_path.ends_with('/') {
+    let full_path = if file_path.is_empty() || path.ends_with('/') {
         format!("{}/{}", file_root, file_path.trim_end_matches('/'))
     } else {
         format!("{}/{}", file_root, file_path)
     };
 
-    println!("🔍 File root: '{}'", file_root);
-    println!("🔍 File path: '{}'", file_path);
-    println!("🔍 Full path: '{}'", full_path);
-    println!("🔍 File exists: {}", Path::new(&full_path).exists());
+    println!("🔍 GET - Route: '{}'", route.path);
+    println!("🔍 GET - File root: '{}'", file_root);
+    println!("🔍 GET - File path: '{}'", file_path);
+    println!("🔍 GET - Full path: '{}'", full_path);
 
-    // Check for CGI execution FIRST (before checking if it's a directory)
+    // CGI execution first if it's a file & matches CGI
     let cgi_executor = CgiExecutor::default();
     if Path::new(&full_path).is_file() && cgi_executor.is_cgi_file(&full_path, route) {
         println!("🔧 Executing CGI script: {}", full_path);
         match cgi_executor.execute_cgi(&full_path, request, config, route) {
-            Ok(response) => return response,
-            Err(cgi_error) => {
-                println!("❌ CGI execution failed: {}", cgi_error);
+            Ok(resp) => return map_cgi_response(resp),
+            Err(err) => {
+                println!("❌ CGI execution failed: {}", err);
                 return ResponseType::ContentLength(error_manager.error_response(
                     500,
                     "Internal Server Error",
@@ -164,32 +168,38 @@ fn handle_get(
         }
     }
 
-    // Session handling
-    let mut extra_headers = String::new();
+    // Session cookie if none present
+    let mut cookie_value: Option<String> = None;
     if get_session_id(&request.cookies).is_none() {
         let mut session_manager = get_session_manager().lock().unwrap();
         let session_id = session_manager.create_session();
         let cookie = Cookie::new("SESSID".to_string(), session_id);
-        extra_headers = format!("Set-Cookie: {}\r\n", cookie.to_header());
+        cookie_value = Some(cookie.to_header());
     }
 
+    // For directory handler (expects raw header lines as &str)
+    let extra_headers_for_dir = cookie_value
+        .as_ref()
+        .map(|v| format!("Set-Cookie: {}\r\n", v))
+        .unwrap_or_default();
+
     if Path::new(&full_path).is_dir() {
+        // NOTE: directory::handle_directory_request signature: (&str, &RouteConfig, &ServerConfig, &str, &str, &ErrorPageManager)
         handle_directory_request(
             &full_path,
             route,
             config,
-            &extra_headers,
+            &extra_headers_for_dir,
             path,
             error_manager,
         )
     } else {
-        handle_file_request(&full_path, config, &extra_headers, request, error_manager)
+        handle_file_request(&full_path, config, cookie_value, request, error_manager)
     }
 }
 
-// Make sure you also have this function in your handlers.rs
+// Directory traversal guard
 fn check_directory_traversal(path: &str) -> bool {
-    // Check for directory traversal patterns (both plain and URL-encoded)
     if path.contains("..")
         || path.contains("../")
         || path.contains("..\\")
@@ -204,47 +214,29 @@ fn check_directory_traversal(path: &str) -> bool {
     {
         return true;
     }
-
     false
 }
 
 fn handle_file_request(
     full_path: &str,
     config: &ServerConfig,
-    extra_headers: &str,
-    request: &HttpRequest,
+    session_cookie: Option<String>,
+    _request: &HttpRequest,
     error_manager: &ErrorPageManager,
 ) -> ResponseType {
     match fs::read(full_path) {
         Ok(content) => {
             let content_type = get_content_type(full_path);
 
-            if should_use_chunked_encoding(request, Some(content.len())) {
-                let headers = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: {}\r\n{}Transfer-Encoding: chunked\r\nServer: {}\r\n\r\n",
-                    content_type, extra_headers, config.server_name
-                );
+            let mut builder = ResponseBuilder::ok(config.server_name.clone())
+                .content_type(content_type);
 
-                let mut chunked = ChunkedResponse::new();
-                chunked.add_chunk(headers.into_bytes());
-
-                const CHUNK_SIZE: usize = 8192;
-                for chunk_data in content.chunks(CHUNK_SIZE) {
-                    chunked.add_chunk(chunk_data.to_vec());
-                }
-
-                ResponseType::Chunked(chunked)
-            } else {
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: {}\r\n{}Content-Length: {}\r\nServer: {}\r\n\r\n{}",
-                    content_type,
-                    extra_headers,
-                    content.len(),
-                    config.server_name,
-                    String::from_utf8_lossy(&content)
-                );
-                ResponseType::ContentLength(response.into_bytes())
+            if let Some(cookie_val) = session_cookie {
+                builder = builder.header("Set-Cookie", &cookie_val);
             }
+
+            // Let ResponseBuilder choose Content-Length vs Chunked
+            builder.build_with_threshold(content, CHUNKED_THRESHOLD)
         }
         Err(_) => {
             ResponseType::ContentLength(error_manager.error_response(404, "Not Found", config))
@@ -265,7 +257,6 @@ fn handle_post(
         ));
     };
 
-    // Size check is done in validate_request, but double-check here too
     if request.body.len() > config.client_max_body_size {
         return ResponseType::ContentLength(error_manager.error_response(
             413,
@@ -283,9 +274,9 @@ fn handle_post(
     if Path::new(&full_path).is_file() && cgi_executor.is_cgi_file(&full_path, route) {
         println!("🔧 Executing CGI script via POST: {}", full_path);
         match cgi_executor.execute_cgi(&full_path, request, config, route) {
-            Ok(response) => return response,
-            Err(cgi_error) => {
-                println!("❌ CGI execution failed: {}", cgi_error);
+            Ok(resp) => return map_cgi_response(resp),
+            Err(err) => {
+                println!("❌ CGI execution failed: {}", err);
                 return ResponseType::ContentLength(error_manager.error_response(
                     500,
                     "Internal Server Error",
@@ -298,7 +289,6 @@ fn handle_post(
     if request.path.starts_with("/upload") {
         handle_upload(request, route, config, error_manager)
     } else {
-        // Generic POST handler
         let body = format!(
             "POST received on {}: {} bytes",
             request.path,
@@ -393,8 +383,6 @@ fn handle_delete(
     };
 
     let file_root = route.root.as_ref().unwrap_or(&config.root);
-    
-    // FIX: More precise path trimming to avoid removing part of the filename
     let file_path = if path.starts_with(&route.path) {
         let remaining = &path[route.path.len()..];
         remaining.trim_start_matches('/')

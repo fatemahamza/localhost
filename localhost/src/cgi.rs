@@ -1,4 +1,4 @@
-use crate::chunked::{ChunkedResponse, ResponseType};
+use crate::chunked::ChunkedEncoder;
 use crate::config::{RouteConfig, ServerConfig};
 use crate::http::HttpRequest;
 use std::collections::HashMap;
@@ -6,6 +6,12 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
+
+#[derive(Debug)]
+pub enum ResponseType {
+    ContentLength(Vec<u8>),             // Traditional response with known size
+    Chunked(Vec<u8>),                   // Pre-formatted chunked response
+}
 
 pub struct CgiExecutor {
     pub timeout_secs: u64,
@@ -220,8 +226,8 @@ impl CgiExecutor {
             }
         }
 
-        // Build response
-        let mut response = format!(
+        // Build response headers
+        let response_header = format!(
             "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nServer: {}\r\n",
             status_code, status_text, content_type, server_config.server_name
         );
@@ -229,23 +235,32 @@ impl CgiExecutor {
         // Handle chunked vs unchunked based on size (as required)
         if body_bytes.len() > 8192 {
             // Use chunked encoding for large responses
-            response.push_str("Transfer-Encoding: chunked\r\n\r\n");
+            let chunked_header = format!("{}Transfer-Encoding: chunked\r\n\r\n", response_header);
             
-            let mut chunked = ChunkedResponse::new();
-            chunked.add_chunk(response.into_bytes());
+          // Create a buffer to build the complete chunked response
+            let mut response_buffer = Vec::new();
+            response_buffer.extend_from_slice(chunked_header.as_bytes());
+            
+            // Use ChunkedEncoder to encode the body - pass ownership of the buffer
+            let mut encoder = ChunkedEncoder::new(response_buffer);
             
             // Add body in chunks
             const CHUNK_SIZE: usize = 8192;
             for chunk in body_bytes.chunks(CHUNK_SIZE) {
-                chunked.add_chunk(chunk.to_vec());
+                encoder.write_chunk(chunk)
+                    .map_err(|e| CgiError::ExecutionFailed(format!("Chunked encoding failed: {}", e)))?;
             }
             
-            Ok(ResponseType::Chunked(chunked))
+            // Finish the chunked encoding and get the buffer back
+            let final_buffer = encoder.into_inner()
+                .map_err(|e| CgiError::ExecutionFailed(format!("Failed to finish chunked encoding: {}", e)))?;
+            
+            Ok(ResponseType::Chunked(final_buffer))
         } else {
             // Use content-length for smaller responses
-            response.push_str(&format!("Content-Length: {}\r\n\r\n", body_bytes.len()));
+            let full_header = format!("{}Content-Length: {}\r\n\r\n", response_header, body_bytes.len());
             
-            let mut response_bytes = response.into_bytes();
+            let mut response_bytes = full_header.into_bytes();
             response_bytes.extend_from_slice(body_bytes);
             
             Ok(ResponseType::ContentLength(response_bytes))

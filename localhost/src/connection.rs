@@ -268,7 +268,7 @@ impl Connection {
             return Ok(false); // Not ready to write yet
         }
 
-        match &mut self.response {
+        match &self.response {
             Some(ResponseType::ContentLength(buffer)) => {
                 // Send traditional response with Content-Length
                 let bytes_to_write = &buffer[self.bytes_written..];
@@ -288,25 +288,29 @@ impl Connection {
                     Err(_) => Ok(true), // Write error - close connection
                 }
             }
-            Some(ResponseType::Chunked(chunked_response)) => {
+            Some(ResponseType::Chunked(buffer)) => {
                 // Send chunked transfer encoding response
-                if let Some(chunk_bytes) = chunked_response.get_next_bytes() {
-                    match self.stream.write(&chunk_bytes) {
-                        Ok(n) => {
-                            // Return true if chunk fully sent AND all chunks complete
-                            Ok(n == chunk_bytes.len() && chunked_response.is_complete())
+                // Our chunked response is already fully formatted, so we just send it like a regular buffer
+                let bytes_to_write = &buffer[self.bytes_written..];
+                match self.stream.write(bytes_to_write) {
+                    Ok(n) => {
+                        self.bytes_written += n;
+                        let finished = self.bytes_written >= buffer.len();
+                        
+                        // Always close connection after timeout response
+                        if matches!(self.state, ConnectionState::TimedOut) {
+                            return Ok(true);
                         }
-                        Err(e) if e.kind() == ErrorKind::WouldBlock => Ok(false), // Try again later
-                        Err(_) => Ok(true), // Write error - close connection
+                        
+                        Ok(finished)
                     }
-                } else {
-                    Ok(true) // No more chunks to send - close connection
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => Ok(false), // Try again later
+                    Err(_) => Ok(true), // Write error - close connection
                 }
             }
             None => Ok(true), // No response ready - close connection
         }
     }
-
 }
 
 // Connection pool for managing multiple connections and their timeouts
