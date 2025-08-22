@@ -133,9 +133,10 @@
         const input = document.createElement("input");
         input.type = "file";
         input.onchange = async (e) => {
-          if (e.target.files.length > 0) {
+          const file = e.currentTarget.files[0]; // safer
+          if (file) {
             const formData = new FormData();
-            formData.append("file", e.target.files[0]);
+            formData.append("file", file);
             try {
               const response = await fetch("/upload", {
                 method: "POST",
@@ -144,13 +145,14 @@
               logResult(
                 "File Upload",
                 "success",
-                `File uploaded: ${e.target.files[0].name}`
+                `File uploaded: ${file.name}`
               );
             } catch (error) {
               logResult("File Upload", "error", error.message);
             }
           }
         };
+
         input.click();
       }
 
