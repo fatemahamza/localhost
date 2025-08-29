@@ -1,6 +1,6 @@
 use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
-use crate::config::{ServerConfig, RouteConfig};
+use crate::config::{ServerConfig, RouteConfig, VirtualHostConfig};
 use crate::chunked::ResponseType;
 use crate::error_pages::ErrorPageManager;
 
@@ -15,7 +15,8 @@ struct DirectoryEntry {
 pub fn handle_directory_request(
     full_path: &str, 
     route: &RouteConfig, 
-    config: &ServerConfig, 
+    server_config: &ServerConfig,
+    virtual_host: &VirtualHostConfig,
     extra_headers: &str,
     original_path: &str,
     error_manager: &ErrorPageManager
@@ -29,7 +30,7 @@ pub fn handle_directory_request(
                     let content_type = get_content_type(&index_path);
                     let response = format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: {}\r\n{}Content-Length: {}\r\nServer: {}\r\n\r\n{}",
-                        content_type, extra_headers, content.len(), config.server_name,
+                        content_type, extra_headers, content.len(), virtual_host.server_name,
                         String::from_utf8_lossy(&content)
                     );
                     return ResponseType::ContentLength(response.into_bytes());
@@ -44,17 +45,18 @@ pub fn handle_directory_request(
     // Check if directory listing is enabled
     if !route.directory_listing {
         println!("🚫 Directory listing disabled for: {}", original_path);
-        return ResponseType::ContentLength(error_manager.error_response(403, "Forbidden", config));
+        return ResponseType::ContentLength(error_manager.error_response(403, "Forbidden", server_config, virtual_host));
     }
 
     // Generate directory listing
     println!("📁 Generating directory listing for: {}", full_path);
-    generate_directory_listing(full_path, config, extra_headers, original_path, error_manager)
+    generate_directory_listing(full_path, server_config, virtual_host, extra_headers, original_path, error_manager)
 }
 
 fn generate_directory_listing(
     full_path: &str, 
-    config: &ServerConfig, 
+    server_config: &ServerConfig,
+    virtual_host: &VirtualHostConfig,
     extra_headers: &str,
     original_path: &str,
     error_manager: &ErrorPageManager
@@ -63,14 +65,14 @@ fn generate_directory_listing(
         Ok(entries) => entries,
         Err(e) => {
             eprintln!("❌ Error reading directory {}: {}", full_path, e);
-            return ResponseType::ContentLength(error_manager.error_response(500, "Internal Server Error", config));
+            return ResponseType::ContentLength(error_manager.error_response(500, "Internal Server Error", server_config, virtual_host));
         }
     };
     
     let html = generate_directory_html(original_path, &entries);
     let response = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n{}Content-Length: {}\r\nServer: {}\r\n\r\n{}",
-        extra_headers, html.len(), config.server_name, html
+        extra_headers, html.len(), virtual_host.server_name, html
     );
     
     ResponseType::ContentLength(response.into_bytes())

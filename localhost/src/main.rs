@@ -48,10 +48,9 @@ fn main() -> std::io::Result<()> {
     let default_config = "config.toml".to_string();
     let config_path = args.get(1).unwrap_or(&default_config);
 
-    println!("🚀 Starting HTTP Server...");
+    println!("Starting HTTP Server...");
 
     // Load configurations with fallback
-    // let (server_configs, error_config) = load_config_with_fallback(config_path);
     let (server_configs, error_config) = match Config::from_file(config_path) {
         Ok(config) => {
             println!("✓ Loaded configuration from {}", config_path);
@@ -67,15 +66,15 @@ fn main() -> std::io::Result<()> {
         }
         Err(config::ConfigError::DuplicateServer(host, port)) => {
             eprintln!(
-                "❌ Duplicate port configuration detected: {}:{} is used by multiple servers",
+                "Duplicate port configuration detected: {}:{} is used by multiple servers",
                 host, port
             );
-            eprintln!("💡 Please fix your configuration file and try again.");
+            eprintln!("Please fix your configuration file and try again.");
             std::process::exit(1);
         }
         Err(e) => {
-            eprintln!("❌ Configuration error: {}", e);
-            eprintln!("💡 Please fix your configuration file and try again.");
+            eprintln!("Configuration error: {}", e);
+            eprintln!("Please fix your configuration file and try again.");
             std::process::exit(1);
         }
     };
@@ -84,8 +83,8 @@ fn main() -> std::io::Result<()> {
     let error_manager = match ErrorPageManager::new(&error_config) {
         Ok(manager) => manager,
         Err(e) => {
-            eprintln!("⚠ Error initializing error page manager: {}", e);
-            eprintln!("💡 Using fallback error templates");
+            eprintln!("Error initializing error page manager: {}", e);
+            eprintln!("Using fallback error templates");
             ErrorPageManager::new(&config::ErrorPagesConfig::default()).unwrap()
         }
     };
@@ -108,57 +107,82 @@ fn main() -> std::io::Result<()> {
 
                 if let Err(e) = server_instance.register(&mut poll) {
                     eprintln!(
-                        "❌ Failed to register server '{}' on {}:{}: {}",
-                        config.server_name, config.host, config.port, e
+                        "Failed to register server on {}:{}: {}",
+                        config.host, config.port, e
                     );
                     continue;
                 }
 
                 println!(
-                    "✓ Server '{}' listening on {}:{}",
-                    server_instance.config.server_name,
+                    "✓ Server listening on {}:{} with {} virtual host(s)",
                     server_instance.config.host,
-                    server_instance.config.port
+                    server_instance.config.port,
+                    server_instance.config.virtual_hosts.len()
                 );
 
-                // Print route information
-                if !server_instance.config.route.is_empty() {
-                    println!("  Routes:");
-                    for route in &server_instance.config.route {
-                        println!(
-                            "    {} {} -> {}",
-                            route.methods.join("|"),
-                            route.path,
-                            route.root.as_ref().unwrap_or(&"(inherited)".to_string())
-                        );
+                // Print virtual host information
+                for (hostname, vhost) in &server_instance.config.virtual_hosts {
+                    println!("Virtual Host: {} ({})", hostname, vhost.server_name);
+                    println!("Root: {}", vhost.root);
+                    
+                    if !vhost.route.is_empty() {
+                        println!("     Routes:");
+                        for route in &vhost.route {
+                            println!(
+                                "       {} {} -> {}",
+                                route.methods.join("|"),
+                                route.path,
+                                route.root.as_ref().unwrap_or(&"(inherited)".to_string())
+                            );
+                        }
+                    }
+
+                    if !vhost.redirects.is_empty() {
+                        println!("     Redirects:");
+                        for redirect in &vhost.redirects {
+                            println!(
+                                "       {} -> {} ({})",
+                                redirect.from,
+                                redirect.to,
+                                redirect.redirect_type
+                            );
+                        }
                     }
                 }
 
-                // Print timeout configuration
+                // Print server-level configuration
                 println!(
-                    "  Timeouts: read={}s, write={}s, keepalive={}s",
+                    "Max body size: {} bytes",
+                    server_instance.config.client_max_body_size
+                );
+                println!(
+                    "Timeouts: read={}s, write={}s, keepalive={}s",
                     server_instance.config.timeout.read_timeout_secs,
                     server_instance.config.timeout.write_timeout_secs,
                     server_instance.config.timeout.keepalive_timeout_secs
                 );
 
+                if let Some(default_vhost) = &server_instance.config.default_virtual_host {
+                    println!("Default virtual host: {}", default_vhost);
+                }
+
                 servers.insert(token, server_instance);
             }
             Err(e) => {
                 eprintln!(
-                    "❌ Failed to create server '{}' on {}:{}: {}",
-                    config.server_name, config.host, config.port, e
+                    "Failed to create server on {}:{}: {}",
+                    config.host, config.port, e
                 );
             }
         }
     }
 
     if servers.is_empty() {
-        eprintln!("❌ No servers could be started. Exiting.");
+        eprintln!("No servers could be started. Exiting.");
         std::process::exit(1);
     }
 
-    println!("🎯 HTTP Server ready! Press Ctrl+C to stop.");
+    println!("HTTP Server ready! Press Ctrl+C to stop.");
 
     // Track stats timing outside the loop
     let mut last_stats_time = std::time::Instant::now();
@@ -177,13 +201,13 @@ fn main() -> std::io::Result<()> {
                     mio::Interest::WRITABLE,
                 ) {
                     eprintln!(
-                        "❌ Failed to reregister timed out connection {:?}: {}",
+                        "Failed to reregister timed out connection {:?}: {}",
                         token, e
                     );
                     connection_pool.remove_connection(&token);
                 } else {
                     println!(
-                        "⏰ Connection {:?} reregistered for timeout response",
+                        "Connection {:?} reregistered for timeout response",
                         token
                     );
                 }
@@ -192,7 +216,7 @@ fn main() -> std::io::Result<()> {
 
         // Poll for events
         if let Err(e) = poll.poll(&mut events, Some(std::time::Duration::from_millis(100))) {
-            eprintln!("❌ Poll error: {}", e);
+            eprintln!("Poll error: {}", e);
             continue;
         }
 
@@ -205,12 +229,13 @@ fn main() -> std::io::Result<()> {
                     match server.accept_connection(Token(next_token), &error_manager) {
                         Ok(mut connection) => {
                             if let Err(e) = connection.register(&mut poll) {
-                                eprintln!("❌ Failed to register connection: {}", e);
+                                eprintln!("Failed to register connection: {}", e);
                             } else {
                                 println!(
-                                    "🔗 New connection {:?} to server '{}'",
+                                    "New connection {:?} to server {}:{}",
                                     Token(next_token),
-                                    server.config.server_name
+                                    server.config.host,
+                                    server.config.port
                                 );
                                 connection_pool.add_connection(Token(next_token), connection);
                                 next_token += 1;
@@ -218,8 +243,10 @@ fn main() -> std::io::Result<()> {
                         }
                         Err(e) => {
                             eprintln!(
-                                "❌ Failed to accept connection on '{}': {}",
-                                server.config.server_name, e
+                                "Failed to accept connection on {}:{}: {}",
+                                server.config.host,
+                                server.config.port,
+                                e
                             );
                         }
                     }
@@ -231,17 +258,17 @@ fn main() -> std::io::Result<()> {
                     match connection.handle_event(&mut poll, &servers, &event, &error_manager) {
                         Ok(should_close) => {
                             if should_close {
-                                println!("👋 Connection {:?} closed", token);
+                                println!("Connection {:?} closed", token);
                             }
                             should_close
                         }
                         Err(e) => {
-                            eprintln!("❌ Connection {:?} error: {}", token, e);
+                            eprintln!("Connection {:?} error: {}", token, e);
                             true
                         }
                     }
                 } else {
-                    println!("⚠ Received event for unknown connection {:?}", token);
+                    println!("Received event for unknown connection {:?}", token);
                     true
                 };
 
@@ -256,7 +283,7 @@ fn main() -> std::io::Result<()> {
         if now.duration_since(last_stats_time) > std::time::Duration::from_secs(5) {
             last_stats_time = now;
             if connection_pool.len() > 0 {
-                println!("📊 Active connections: {}", connection_pool.len());
+                println!("Active connections: {}", connection_pool.len());
             }
         }
     }
@@ -267,26 +294,39 @@ fn generate_default_config() -> std::io::Result<()> {
 
     match default_config.save_to_file("config.toml") {
         Ok(()) => {
-            println!("✅ Generated default config file: config.toml");
-            println!("💡 You can now edit this file to customize your server configuration.");
+            println!("Generated default config file: config.toml");
+            println!("You can now edit this file to customize your server configuration.");
 
             // Create essential directories only
             if let Err(e) = std::fs::create_dir_all("./pages") {
-                eprintln!("⚠ Failed to create pages directory: {}", e);
+                eprintln!("Failed to create pages directory: {}", e);
             } else {
-                println!("✅ Created pages directory");
+                println!("Created pages directory");
             }
 
             if let Err(e) = std::fs::create_dir_all("./uploads") {
-                eprintln!("⚠ Failed to create uploads directory: {}", e);
+                eprintln!("Failed to create uploads directory: {}", e);
             } else {
-                println!("✅ Created uploads directory");
+                println!("Created uploads directory");
             }
 
-            println!("💡 Add your index.html, style.css, and error.html to the pages/ directory");
+            if let Err(e) = std::fs::create_dir_all("./cgi-bin") {
+                eprintln!("Failed to create cgi-bin directory: {}", e);
+            } else {
+                println!("Created cgi-bin directory");
+            }
+
+            if let Err(e) = std::fs::create_dir_all("./www") {
+                eprintln!("Failed to create www directory: {}", e);
+            } else {
+                println!("Created www directory");
+            }
+
+            println!("Add your index.html, style.css, and error.html to the pages/ directory");
+            println!("Each virtual host can have its own document root and routes");
         }
         Err(e) => {
-            eprintln!("❌ Failed to generate config file: {}", e);
+            eprintln!("Failed to generate config file: {}", e);
             std::process::exit(1);
         }
     }
@@ -295,23 +335,22 @@ fn generate_default_config() -> std::io::Result<()> {
 }
 
 fn validate_config_file(config_path: &str) -> std::io::Result<()> {
-    println!("🔍 Validating config file: {}", config_path);
+    println!("Validating config file: {}", config_path);
 
     match Config::from_file(config_path) {
         Ok(config) => {
-            println!("✅ Configuration file is valid!");
-            println!("📋 Summary:");
+            println!("Configuration file is valid!");
+            println!("Summary:");
             println!("   - {} server(s) configured", config.server.len());
 
             for (i, server) in config.server.iter().enumerate() {
                 println!(
-                    "   - Server {}: '{}' on {}:{}",
+                    "   - Server {}: {}:{} with {} virtual host(s)",
                     i + 1,
-                    server.server_name,
                     server.host,
-                    server.port
+                    server.port,
+                    server.virtual_hosts.len()
                 );
-                println!("     Root: {}", server.root);
                 println!("     Max body size: {} bytes", server.client_max_body_size);
                 println!(
                     "     Timeouts: read={}s, write={}s, keepalive={}s",
@@ -319,11 +358,56 @@ fn validate_config_file(config_path: &str) -> std::io::Result<()> {
                     server.timeout.write_timeout_secs,
                     server.timeout.keepalive_timeout_secs
                 );
-                println!("     Routes: {}", server.route.len());
+
+                if let Some(default_vhost) = &server.default_virtual_host {
+                    println!("     Default virtual host: {}", default_vhost);
+                }
+
+                println!("     Virtual Hosts:");
+                for (hostname, vhost) in &server.virtual_hosts {
+                    println!("       {} ({})", hostname, vhost.server_name);
+                    println!("         Root: {}", vhost.root);
+                    println!("         Routes: {}", vhost.route.len());
+                    println!("         Redirects: {}", vhost.redirects.len());
+                    
+                    if vhost.error_pages.is_some() {
+                        println!("         Custom error pages: Yes");
+                    }
+                }
+            }
+
+            // Validate directories exist
+            println!("\nChecking directory structure:");
+            for server in &config.server {
+                for (hostname, vhost) in &server.virtual_hosts {
+                    if std::path::Path::new(&vhost.root).exists() {
+                        println!("    {}: {} exists", hostname, vhost.root);
+                    } else {
+                        println!("     {}: {} does not exist", hostname, vhost.root);
+                    }
+
+                    // Check route-specific directories
+                    for route in &vhost.route {
+                        if let Some(route_root) = &route.root {
+                            if std::path::Path::new(route_root).exists() {
+                                println!("      Route {}: {} exists", route.path, route_root);
+                            } else {
+                                println!("       Route {}: {} does not exist", route.path, route_root);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Check error page template
+            if std::path::Path::new(&config.error_pages.template_path).exists() {
+                println!("    Error template: {} exists", config.error_pages.template_path);
+            } else {
+                println!("     Error template: {} does not exist", config.error_pages.template_path);
             }
         }
         Err(e) => {
-            eprintln!("❌ Configuration validation failed: {}", e);
+            eprintln!("Configuration validation failed: {}", e);
             std::process::exit(1);
         }
     }

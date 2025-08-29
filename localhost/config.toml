@@ -1,11 +1,55 @@
 [[server]]
 host = "127.0.0.1"
 port = 8080
+client_max_body_size = 1048576
+default_virtual_host = "localhost"
+
+[server.timeout]
+read_timeout_secs = 30
+write_timeout_secs = 30
+keepalive_timeout_secs = 60
+
+[server.virtual_hosts."test.local"]
+server_name = "test.local"
+root = "./pages"
+
+[[server.virtual_hosts."test.local".route]]
+path = "/"
+methods = ["GET"]
+root = "./pages"
+index = "index.html"
+directory_listing = true
+
+[[server.virtual_hosts."test.local".redirects]]
+from = "/old"
+to = "/new"
+redirect_type = 301
+
+[[server.virtual_hosts."test.local".redirects]]
+from = "/temp/*"
+to = "/temporary/$1"
+redirect_type = 302
+
+[server.virtual_hosts."test.local".redirects.conditions]
+methods = ["GET"]
+
+[server.virtual_hosts."foo.local"]
+server_name = "foo.local"
+root = "./pages"
+redirects = []
+
+[[server.virtual_hosts."foo.local".route]]
+path = "/"
+methods = ["GET"]
+root = "./pages"
+index = "index.html"
+directory_listing = true
+
+[server.virtual_hosts.localhost]
 server_name = "localhost"
 root = "./pages"
-client_max_body_size = 1048576
 
-[[server.route]]
+[[server.virtual_hosts.localhost.route]]
 path = "/"
 methods = [
     "GET",
@@ -16,7 +60,7 @@ root = "./pages"
 index = "index.html"
 directory_listing = true
 
-[[server.route]]
+[[server.virtual_hosts.localhost.route]]
 path = "/upload"
 methods = [
     "POST",
@@ -25,7 +69,7 @@ methods = [
 root = "./uploads"
 directory_listing = true
 
-[[server.route]]
+[[server.virtual_hosts.localhost.route]]
 path = "/cgi-bin"
 methods = [
     "GET",
@@ -36,60 +80,23 @@ directory_listing = false
 cgi_extension = "py"
 cgi_interpreter = "python3"
 
-[[server.route]]
+[[server.virtual_hosts.localhost.route]]
 path = "/www"
 methods = ["GET"]
 root = "./www"
 directory_listing = true
 
-[server.timeout]
-read_timeout_secs = 30
-write_timeout_secs = 30
-keepalive_timeout_secs = 60
-
-[[server.redirects]]
+[[server.virtual_hosts.localhost.redirects]]
 from = "/old"
 to = "/new"
 redirect_type = 301
 
-[[server.redirects]]
+[[server.virtual_hosts.localhost.redirects]]
 from = "/temp/*"
 to = "/temporary/$1"
 redirect_type = 302
 
-[server.redirects.conditions]
-methods = ["GET"]
-
-[[server]]
-host = "127.0.0.1"
-port = 8081
-server_name = "test.local"
-root = "./pages"
-client_max_body_size = 2097152
-
-[[server.route]]
-path = "/"
-methods = ["GET"]
-root = "./pages"
-index = "index.html"
-directory_listing = true
-
-[server.timeout]
-read_timeout_secs = 30
-write_timeout_secs = 30
-keepalive_timeout_secs = 60
-
-[[server.redirects]]
-from = "/old"
-to = "/new"
-redirect_type = 301
-
-[[server.redirects]]
-from = "/temp/*"
-to = "/temporary/$1"
-redirect_type = 302
-
-[server.redirects.conditions]
+[server.virtual_hosts.localhost.redirects.conditions]
 methods = ["GET"]
 
 [error_pages]

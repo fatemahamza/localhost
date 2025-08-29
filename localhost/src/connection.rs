@@ -87,9 +87,10 @@ impl Connection {
                 self.token, self.state
             );
 
-            // Generate 408 Request Timeout error page
+            // Generate 408 Request Timeout error page using fallback method
+            // since we don't have access to the Host header during timeout
             let timeout_response =
-                error_manager.error_response(408, "Request Timeout", &server.config);
+                error_manager.error_response_fallback(408, "Request Timeout", &server.config);
             self.response = Some(ResponseType::ContentLength(timeout_response));
             self.bytes_written = 0;
             self.state = ConnectionState::TimedOut;
@@ -169,7 +170,7 @@ impl Connection {
                         server.config.client_max_body_size
                     );
                     self.response = Some(ResponseType::ContentLength(
-                        error_manager.error_response(413, "Payload Too Large", &server.config),
+                        error_manager.error_response_fallback(413, "Payload Too Large", &server.config),
                     ));
                     self.state = ConnectionState::Writing;
                     poll.registry()
@@ -192,7 +193,7 @@ impl Connection {
                                             content_length, server.config.client_max_body_size
                                         );
                                         self.response = Some(ResponseType::ContentLength(
-                                            error_manager.error_response(
+                                            error_manager.error_response_fallback(
                                                 413,
                                                 "Payload Too Large",
                                                 &server.config,
@@ -242,7 +243,7 @@ impl Connection {
                             );
 
                             self.response = Some(ResponseType::ContentLength(
-                                error_manager.error_response(400, "Bad Request", &server.config),
+                                error_manager.error_response_fallback(400, "Bad Request", &server.config),
                             ));
                             self.state = ConnectionState::Writing;
                             poll.registry().reregister(

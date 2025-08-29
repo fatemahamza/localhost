@@ -25,6 +25,20 @@ pub fn handle_request(
     server_config: &ServerConfig,
     error_manager: &ErrorPageManager,
 ) -> ResponseType {
+    // Get virtual host based on Host header
+    let host_header = request.headers.get("host").map(|x| x.as_str());
+    let virtual_host = match server_config.get_virtual_host(host_header) {
+        Some(vhost) => vhost,
+        None => {
+            // No virtual host found - use fallback error response
+            return ResponseType::ContentLength(error_manager.error_response_fallback(
+                400,
+                "Bad Request: Invalid Host",
+                server_config,
+            ));
+        }
+    };
+
     // First validate the request
     if let Some(error) = validate_request(request, server_config) {
         let (code, message) = error;
@@ -32,28 +46,31 @@ pub fn handle_request(
             code,
             message,
             server_config,
+            virtual_host,
         ));
     }
 
     // CHECK FOR REDIRECTS FIRST
-    if let Some(redirect) = server_config.find_redirect(&request.path, &request.method) {
-        return handle_redirect(redirect, &request.path, server_config);
+    if let Some(redirect) = server_config.find_redirect(host_header, &request.path, &request.method) {
+        return handle_redirect(redirect, &request.path, server_config, virtual_host);
     }
 
     match request.method.as_str() {
-        "GET"    => handle_get(&request.path, server_config, request, error_manager),
-        "POST"   => handle_post(request, server_config, error_manager),
-        "DELETE" => handle_delete(&request.path, server_config, error_manager),
-        "PUT"    => handle_put(request, server_config, error_manager),
+        "GET"    => handle_get(&request.path, server_config, virtual_host, request, error_manager),
+        "POST"   => handle_post(request, server_config, virtual_host, error_manager),
+        "DELETE" => handle_delete(&request.path, server_config, virtual_host, error_manager),
+        "PUT"    => handle_put(request, server_config, virtual_host, error_manager),
         "PATCH"  => ResponseType::ContentLength(error_manager.error_response(
             405,
             "Method Not Allowed",
             server_config,
+            virtual_host,
         )),
         _ => ResponseType::ContentLength(error_manager.error_response(
             405,
             "Method Not Allowed",
             server_config,
+            virtual_host,
         )),
     }
 }
@@ -61,13 +78,14 @@ pub fn handle_request(
 fn handle_redirect(
     redirect: &crate::config::RedirectConfig,
     original_path: &str,
-    config: &ServerConfig,
+    _server_config: &ServerConfig,
+    virtual_host: &crate::config::VirtualHostConfig,
 ) -> ResponseType {
     let target_url = redirect.process_redirect_url(original_path);
 
     println!(
-        "🔀 Redirecting {} -> {} ({})",
-        original_path, target_url, redirect.redirect_type
+        "Redirecting {} -> {} ({}) for host: {}",
+        original_path, target_url, redirect.redirect_type, virtual_host.server_name
     );
 
     let status_text = match redirect.redirect_type {
@@ -78,7 +96,7 @@ fn handle_redirect(
 
     let response = format!(
         "HTTP/1.1 {} {}\r\nLocation: {}\r\nContent-Length: 0\r\nServer: {}\r\n\r\n",
-        redirect.redirect_type, status_text, target_url, config.server_name
+        redirect.redirect_type, status_text, target_url, virtual_host.server_name
     );
 
     ResponseType::ContentLength(response.into_bytes())
@@ -118,22 +136,24 @@ fn validate_request(
 
 fn handle_get(
     path: &str,
-    config: &ServerConfig,
+    server_config: &ServerConfig,
+    virtual_host: &crate::config::VirtualHostConfig,
     request: &HttpRequest,
     error_manager: &ErrorPageManager,
 ) -> ResponseType {
     // Security check first
     if check_directory_traversal(path) {
-        println!("🚫 Directory traversal attempt blocked: {}", path);
-        return ResponseType::ContentLength(error_manager.error_response(403, "Forbidden", config));
+        println!("Directory traversal attempt blocked: {}", path);
+        return ResponseType::ContentLength(error_manager.error_response(403, "Forbidden", server_config, virtual_host));
     }
 
-    let Some(route) = config.find_matching_route(path, "GET") else {
-        println!("❌ No route found for path: '{}'", path);
-        return ResponseType::ContentLength(error_manager.error_response(404, "Not Found", config));
+    let host_header = request.headers.get("host").map(|x| x.as_str());
+    let Some(route) = server_config.find_matching_route(host_header, path, "GET") else {
+        println!("No route found for path: '{}' on host: {}", path, virtual_host.server_name);
+        return ResponseType::ContentLength(error_manager.error_response(404, "Not Found", server_config, virtual_host));
     };
 
-    let file_root = route.root.as_ref().unwrap_or(&config.root);
+    let file_root = route.root.as_ref().unwrap_or(&virtual_host.root);
     let file_path = if path.starts_with(&route.path) {
         path[route.path.len()..].trim_start_matches('/')
     } else {
@@ -146,23 +166,25 @@ fn handle_get(
         format!("{}/{}", file_root, file_path)
     };
 
-    println!("🔍 GET - Route: '{}'", route.path);
-    println!("🔍 GET - File root: '{}'", file_root);
-    println!("🔍 GET - File path: '{}'", file_path);
-    println!("🔍 GET - Full path: '{}'", full_path);
+    println!("GET - Host: '{}'", virtual_host.server_name);
+    println!("GET - Route: '{}'", route.path);
+    println!("GET - File root: '{}'", file_root);
+    println!("GET - File path: '{}'", file_path);
+    println!("GET - Full path: '{}'", full_path);
 
     // CGI execution first if it's a file & matches CGI
     let cgi_executor = CgiExecutor::default();
     if Path::new(&full_path).is_file() && cgi_executor.is_cgi_file(&full_path, route) {
-        println!("🔧 Executing CGI script: {}", full_path);
-        match cgi_executor.execute_cgi(&full_path, request, config, route) {
+        println!("Executing CGI script: {}", full_path);
+        match cgi_executor.execute_cgi(&full_path, request, server_config, virtual_host, route) {
             Ok(resp) => return map_cgi_response(resp),
             Err(err) => {
-                println!("❌ CGI execution failed: {}", err);
+                println!("CGI execution failed: {}", err);
                 return ResponseType::ContentLength(error_manager.error_response(
                     500,
                     "Internal Server Error",
-                    config,
+                    server_config,
+                    virtual_host,
                 ));
             }
         }
@@ -184,17 +206,17 @@ fn handle_get(
         .unwrap_or_default();
 
     if Path::new(&full_path).is_dir() {
-        // NOTE: directory::handle_directory_request signature: (&str, &RouteConfig, &ServerConfig, &str, &str, &ErrorPageManager)
         handle_directory_request(
             &full_path,
             route,
-            config,
+            server_config,
+            virtual_host,
             &extra_headers_for_dir,
             path,
             error_manager,
         )
     } else {
-        handle_file_request(&full_path, config, cookie_value, request, error_manager)
+        handle_file_request(&full_path, server_config, virtual_host, cookie_value, request, error_manager)
     }
 }
 
@@ -219,7 +241,8 @@ fn check_directory_traversal(path: &str) -> bool {
 
 fn handle_file_request(
     full_path: &str,
-    config: &ServerConfig,
+    server_config: &ServerConfig,
+    virtual_host: &crate::config::VirtualHostConfig,
     session_cookie: Option<String>,
     _request: &HttpRequest,
     error_manager: &ErrorPageManager,
@@ -228,7 +251,7 @@ fn handle_file_request(
         Ok(content) => {
             let content_type = get_content_type(full_path);
 
-            let mut builder = ResponseBuilder::ok(config.server_name.clone())
+            let mut builder = ResponseBuilder::ok(virtual_host.server_name.clone())
                 .content_type(content_type);
 
             if let Some(cookie_val) = session_cookie {
@@ -239,55 +262,60 @@ fn handle_file_request(
             builder.build_with_threshold(content, CHUNKED_THRESHOLD)
         }
         Err(_) => {
-            ResponseType::ContentLength(error_manager.error_response(404, "Not Found", config))
+            ResponseType::ContentLength(error_manager.error_response(404, "Not Found", server_config, virtual_host))
         }
     }
 }
 
 fn handle_post(
     request: &HttpRequest,
-    config: &ServerConfig,
+    server_config: &ServerConfig,
+    virtual_host: &crate::config::VirtualHostConfig,
     error_manager: &ErrorPageManager,
 ) -> ResponseType {
-    let Some(route) = config.find_matching_route(&request.path, "POST") else {
+    let host_header = request.headers.get("host").map(|x| x.as_str());
+    let Some(route) = server_config.find_matching_route(host_header, &request.path, "POST") else {
         return ResponseType::ContentLength(error_manager.error_response(
             405,
             "Method Not Allowed",
-            config,
+            server_config,
+            virtual_host,
         ));
     };
 
-    if request.body.len() > config.client_max_body_size {
+    if request.body.len() > server_config.client_max_body_size {
         return ResponseType::ContentLength(error_manager.error_response(
             413,
             "Payload Too Large",
-            config,
+            server_config,
+            virtual_host,
         ));
     }
 
     // Check for CGI execution
-    let file_root = route.root.as_ref().unwrap_or(&config.root);
+    let file_root = route.root.as_ref().unwrap_or(&virtual_host.root);
     let file_path = request.path.trim_start_matches('/');
     let full_path = format!("{}/{}", file_root, file_path);
 
     let cgi_executor = CgiExecutor::default();
     if Path::new(&full_path).is_file() && cgi_executor.is_cgi_file(&full_path, route) {
-        println!("🔧 Executing CGI script via POST: {}", full_path);
-        match cgi_executor.execute_cgi(&full_path, request, config, route) {
+        println!("Executing CGI script via POST: {}", full_path);
+        match cgi_executor.execute_cgi(&full_path, request, server_config, virtual_host, route) {
             Ok(resp) => return map_cgi_response(resp),
             Err(err) => {
-                println!("❌ CGI execution failed: {}", err);
+                println!("CGI execution failed: {}", err);
                 return ResponseType::ContentLength(error_manager.error_response(
                     500,
                     "Internal Server Error",
-                    config,
+                    server_config,
+                    virtual_host,
                 ));
             }
         }
     }
 
     if request.path.starts_with("/upload") {
-        handle_upload(request, route, config, error_manager)
+        handle_upload(request, route, server_config, virtual_host, error_manager)
     } else {
         let body = format!(
             "POST received on {}: {} bytes",
@@ -297,7 +325,7 @@ fn handle_post(
         let response = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nServer: {}\r\n\r\n{}",
             body.len(),
-            config.server_name,
+            virtual_host.server_name,
             body
         );
         ResponseType::ContentLength(response.into_bytes())
@@ -307,16 +335,18 @@ fn handle_post(
 fn handle_upload(
     request: &HttpRequest,
     route: &RouteConfig,
-    config: &ServerConfig,
+    server_config: &ServerConfig,
+    virtual_host: &crate::config::VirtualHostConfig,
     error_manager: &ErrorPageManager,
 ) -> ResponseType {
-    let upload_dir = route.root.as_ref().unwrap_or(&config.root);
+    let upload_dir = route.root.as_ref().unwrap_or(&virtual_host.root);
 
     if fs::create_dir_all(upload_dir).is_err() {
         return ResponseType::ContentLength(error_manager.error_response(
             500,
             "Internal Server Error",
-            config,
+            server_config,
+            virtual_host,
         ));
     }
 
@@ -355,7 +385,7 @@ fn handle_upload(
             let response = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nServer: {}\r\n\r\n{}",
                 body.len(),
-                config.server_name,
+                virtual_host.server_name,
                 body
             );
             ResponseType::ContentLength(response.into_bytes())
@@ -363,26 +393,29 @@ fn handle_upload(
         Err(_) => ResponseType::ContentLength(error_manager.error_response(
             500,
             "Internal Server Error",
-            config,
+            server_config,
+            virtual_host,
         )),
     }
 }
 
 fn handle_delete(
     path: &str,
-    config: &ServerConfig,
+    server_config: &ServerConfig,
+    virtual_host: &crate::config::VirtualHostConfig,
     error_manager: &ErrorPageManager,
 ) -> ResponseType {
     if check_directory_traversal(path) {
-        println!("🚫 Directory traversal attempt blocked in DELETE: {}", path);
-        return ResponseType::ContentLength(error_manager.error_response(403, "Forbidden", config));
+        println!("Directory traversal attempt blocked in DELETE: {}", path);
+        return ResponseType::ContentLength(error_manager.error_response(403, "Forbidden", server_config, virtual_host));
     }
 
-    let Some(route) = config.find_matching_route(path, "DELETE") else {
-        return ResponseType::ContentLength(error_manager.error_response(404, "Not Found", config));
+    let host_header = None; // We don't have request object here, but virtual host is already resolved
+    let Some(route) = server_config.find_matching_route(host_header, path, "DELETE") else {
+        return ResponseType::ContentLength(error_manager.error_response(404, "Not Found", server_config, virtual_host));
     };
 
-    let file_root = route.root.as_ref().unwrap_or(&config.root);
+    let file_root = route.root.as_ref().unwrap_or(&virtual_host.root);
     let file_path = if path.starts_with(&route.path) {
         let remaining = &path[route.path.len()..];
         remaining.trim_start_matches('/')
@@ -392,11 +425,12 @@ fn handle_delete(
 
     let full_path = format!("{}/{}", file_root, file_path);
 
-    println!("🗑️ DELETE - Path: {}", path);
-    println!("🗑️ DELETE - Route: {}", route.path);  
-    println!("🗑️ DELETE - File root: {}", file_root);
-    println!("🗑️ DELETE - File path: {}", file_path);
-    println!("🗑️ DELETE - Full path: {}", full_path);
+    println!("DELETE - Host: {}", virtual_host.server_name);
+    println!("DELETE - Path: {}", path);
+    println!("DELETE - Route: {}", route.path);  
+    println!("DELETE - File root: {}", file_root);
+    println!("DELETE - File path: {}", file_path);
+    println!("DELETE - Full path: {}", full_path);
 
     match fs::remove_file(&full_path) {
         Ok(_) => {
@@ -404,43 +438,46 @@ fn handle_delete(
             let response = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nServer: {}\r\n\r\n{}",
                 body.len(),
-                config.server_name,
+                virtual_host.server_name,
                 body
             );
             ResponseType::ContentLength(response.into_bytes())
         }
         Err(_) => {
-            ResponseType::ContentLength(error_manager.error_response(404, "Not Found", config))
+            ResponseType::ContentLength(error_manager.error_response(404, "Not Found", server_config, virtual_host))
         }
     }
 }
 
 fn handle_put(
     request: &HttpRequest,
-    config: &ServerConfig,
+    server_config: &ServerConfig,
+    virtual_host: &crate::config::VirtualHostConfig,
     error_manager: &ErrorPageManager,
 ) -> ResponseType {
     if check_directory_traversal(&request.path) {
         println!(
-            "🚫 Directory traversal attempt blocked in PUT: {}",
+            "Directory traversal attempt blocked in PUT: {}",
             request.path
         );
-        return ResponseType::ContentLength(error_manager.error_response(403, "Forbidden", config));
+        return ResponseType::ContentLength(error_manager.error_response(403, "Forbidden", server_config, virtual_host));
     }
 
-    let Some(route) = config.find_matching_route(&request.path, "PUT") else {
-        return ResponseType::ContentLength(error_manager.error_response(404, "Not Found", config));
+    let host_header = request.headers.get("host").map(|x| x.as_str());
+    let Some(route) = server_config.find_matching_route(host_header, &request.path, "PUT") else {
+        return ResponseType::ContentLength(error_manager.error_response(404, "Not Found", server_config, virtual_host));
     };
 
-    if request.body.len() > config.client_max_body_size {
+    if request.body.len() > server_config.client_max_body_size {
         return ResponseType::ContentLength(error_manager.error_response(
             413,
             "Payload Too Large",
-            config,
+            server_config,
+            virtual_host,
         ));
     }
 
-    let file_root = route.root.as_ref().unwrap_or(&config.root);
+    let file_root = route.root.as_ref().unwrap_or(&virtual_host.root);
     let file_path = request.path.trim_start_matches('/');
 
     let full_path = format!("{}/{}", file_root, file_path);
@@ -450,7 +487,8 @@ fn handle_put(
             return ResponseType::ContentLength(error_manager.error_response(
                 500,
                 "Internal Server Error",
-                config,
+                server_config,
+                virtual_host,
             ));
         }
     }
@@ -461,7 +499,7 @@ fn handle_put(
             let response = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nServer: {}\r\n\r\n{}",
                 body.len(),
-                config.server_name,
+                virtual_host.server_name,
                 body
             );
             ResponseType::ContentLength(response.into_bytes())
@@ -469,7 +507,8 @@ fn handle_put(
         Err(_) => ResponseType::ContentLength(error_manager.error_response(
             500,
             "Internal Server Error",
-            config,
+            server_config,
+            virtual_host,
         )),
     }
 }

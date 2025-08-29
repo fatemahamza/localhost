@@ -1,5 +1,5 @@
 use crate::chunked::ChunkedEncoder;
-use crate::config::{RouteConfig, ServerConfig};
+use crate::config::{RouteConfig, ServerConfig, VirtualHostConfig};
 use crate::http::HttpRequest;
 use std::collections::HashMap;
 use std::io::Write;
@@ -45,6 +45,7 @@ impl CgiExecutor {
         script_path: &str,
         request: &HttpRequest,
         server_config: &ServerConfig,
+        virtual_host: &VirtualHostConfig,
         route: &RouteConfig,
     ) -> Result<ResponseType, CgiError> {
         // Security: Ensure script is within allowed directory
@@ -52,7 +53,7 @@ impl CgiExecutor {
         let canonical_script = script_path_buf.canonicalize()
             .map_err(|_| CgiError::ScriptNotFound)?;
 
-        let root_path = route.root.as_ref().unwrap_or(&server_config.root);
+        let root_path = route.root.as_ref().unwrap_or(&virtual_host.root);
         let canonical_root = PathBuf::from(root_path).canonicalize()
             .map_err(|_| CgiError::SecurityViolation)?;
 
@@ -65,13 +66,13 @@ impl CgiExecutor {
             .ok_or(CgiError::NoInterpreter)?;
 
         // Build CGI environment
-        let env_vars = self.build_cgi_environment(request, server_config, &canonical_script, route)?;
+        let env_vars = self.build_cgi_environment(request, server_config, virtual_host, &canonical_script, route)?;
 
         // Execute script with fork (as required by project)
         let output = self.execute_with_fork(interpreter, &canonical_script, request, env_vars)?;
 
         // Parse and return response
-        self.parse_cgi_output(&output, server_config)
+        self.parse_cgi_output(&output, virtual_host)
     }
 
     fn execute_with_fork(
@@ -135,6 +136,7 @@ impl CgiExecutor {
         &self,
         request: &HttpRequest,
         server_config: &ServerConfig,
+        virtual_host: &VirtualHostConfig,
         script_path: &Path,
         _route: &RouteConfig,
     ) -> Result<HashMap<String, String>, CgiError> {
@@ -152,7 +154,8 @@ impl CgiExecutor {
         };
         env.insert("QUERY_STRING".to_string(), query_string.to_string());
         
-        env.insert("SERVER_NAME".to_string(), server_config.server_name.clone());
+        // Use virtual host's server_name instead of server_config
+        env.insert("SERVER_NAME".to_string(), virtual_host.server_name.clone());
         env.insert("SERVER_PORT".to_string(), server_config.port.to_string());
         env.insert("SERVER_PROTOCOL".to_string(), "HTTP/1.1".to_string());
         env.insert("GATEWAY_INTERFACE".to_string(), "CGI/1.1".to_string());
@@ -175,10 +178,15 @@ impl CgiExecutor {
             env.insert(env_key, value.clone());
         }
 
+        // Add remote address if available (from Host header or connection)
+        if let Some(host_header) = request.headers.get("host") {
+            env.insert("HTTP_HOST".to_string(), host_header.clone());
+        }
+
         Ok(env)
     }
 
-    fn parse_cgi_output(&self, output: &[u8], server_config: &ServerConfig) -> Result<ResponseType, CgiError> {
+    fn parse_cgi_output(&self, output: &[u8], virtual_host: &VirtualHostConfig) -> Result<ResponseType, CgiError> {
         // Find headers/body separator
         let mut headers_end = None;
         for i in 0..output.len().saturating_sub(3) {
@@ -226,10 +234,10 @@ impl CgiExecutor {
             }
         }
 
-        // Build response headers
+        // Build response headers using virtual host's server name
         let response_header = format!(
             "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nServer: {}\r\n",
-            status_code, status_text, content_type, server_config.server_name
+            status_code, status_text, content_type, virtual_host.server_name
         );
 
         // Handle chunked vs unchunked based on size (as required)
@@ -237,7 +245,7 @@ impl CgiExecutor {
             // Use chunked encoding for large responses
             let chunked_header = format!("{}Transfer-Encoding: chunked\r\n\r\n", response_header);
             
-          // Create a buffer to build the complete chunked response
+            // Create a buffer to build the complete chunked response
             let mut response_buffer = Vec::new();
             response_buffer.extend_from_slice(chunked_header.as_bytes());
             

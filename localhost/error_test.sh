@@ -161,18 +161,25 @@ rm -f large_file.bin
 echo -e "${RED}🔴 500 Internal Server Error Tests${NC}"
 echo "----------------------------------"
 
-echo "🔒 Testing file system permissions..."
-# Make pages directory read-only to trigger 500 error
-chmod 444 ./pages 2>/dev/null
+echo "Creating broken CGI script..."
+mkdir -p ./cgi-bin
+cat > ./cgi-bin/broken.py << 'EOF'
+#!/usr/bin/python3
+import sys
+print("Content-Type: text/html")
+print()
+sys.exit(1)  # Force script failure
+EOF
+chmod +x ./cgi-bin/broken.py
 
 test_status_code \
-    "Upload to read-only directory" \
+    "Broken CGI script execution" \
     "500" \
-    "curl -X POST -d 'test data' '$SERVER_URL/upload'" \
-    "Upload to protected directory should return 500"
+    "curl -H 'Host: localhost' '$SERVER_URL/cgi-bin/broken.py'" \
+    "Failed CGI script should return 500"
 
-# Restore permissions
-chmod 755 ./pages 2>/dev/null
+echo "Cleaning up test files..."
+rm -f ./cgi-bin/broken.py
 
 echo "========================================"
 echo -e "${BLUE}📊 Test Results Summary${NC}"

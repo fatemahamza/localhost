@@ -20,6 +20,10 @@ if [ -z "$SERVER_PID" ]; then
     exit 1
 fi
 
+# Clean up previous test logs
+echo "Cleaning up previous test logs..."
+rm -f memory_log.txt connection_log.txt
+
 echo "Server process ID: $SERVER_PID"
 echo ""
 
